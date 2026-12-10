@@ -35,6 +35,18 @@ async def call_tool(agent: dict, qualified: str, args: dict, tool_calls: list, *
     return result
 
 
+def _without(obj: dict, paths: list[str]) -> dict:
+    """Copy of the tool results with dotted paths (e.g. 'transcript.candidate_segments') removed from the LLM payload."""
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in obj.items()}
+    for p in paths or []:
+        head, _, tail = p.partition(".")
+        if tail and isinstance(out.get(head), dict):
+            out[head].pop(tail, None)
+        elif not tail:
+            out.pop(head, None)
+    return out
+
+
 def extract_json(text: str):
     s, e = text.find("{"), text.rfind("}")
     if s == -1 or e < s:
@@ -46,8 +58,12 @@ async def llm_json(agent, system, user, provider, model, run_id, step_id, actor,
     tokens, last = 0, None
     prompt = user
     for _ in range(2):
-        res = await gateway.chat(provider, model, system, prompt, json_mode=True, max_tokens=max_tokens,
-                                 run_id=run_id, step_id=step_id, agent=agent.get("key"), actor=actor)
+        try:
+            res = await gateway.chat(provider, model, system, prompt, json_mode=True, max_tokens=max_tokens,
+                                     run_id=run_id, step_id=step_id, agent=agent.get("key"), actor=actor)
+        except Exception as exc:  # noqa: BLE001
+            exc.tokens = tokens  # type: ignore[attr-defined]
+            raise
         tokens += res.total_tokens
         try:
             out = extract_json(res.text)
@@ -55,7 +71,9 @@ async def llm_json(agent, system, user, provider, model, run_id, step_id, actor,
         except ValueError as exc:
             last = exc
             prompt = f"{user}\n\nYour previous output was not valid JSON ({exc}). Return ONLY a valid JSON object."
-    raise RuntimeError(f"Model did not return valid JSON: {last}")
+    err = RuntimeError(f"Model did not return valid JSON: {last}")
+    err.tokens = tokens  # type: ignore[attr-defined]  # so the run still accounts for the tokens this failed step spent
+    raise err
 
 
 async def execute(agent: dict, ctx: dict, *, provider: str, model: str | None, run_id=None, step_id=None,
@@ -78,7 +96,7 @@ async def execute(agent: dict, ctx: dict, *, provider: str, model: str | None, r
     else:
         payload = {"task": cfg.get("task"), "input": shrink(ctx.get("input"), 4000),
                    "upstream_outputs": shrink(ctx.get("outputs"), 3000),
-                   "tool_results": shrink(tools, 4500), **(extra or {})}
+                   "tool_results": shrink(_without(tools, cfg.get("llm_exclude", [])), cfg.get("tool_chars", 4500)), **(extra or {})}
         payload = {k: v for k, v in payload.items() if v not in (None, {}, [])}
         system = (agent.get("system_prompt") or "") + "\n\nRespond with a single valid JSON object and nothing else."
         if agent.get("output_schema"):

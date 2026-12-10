@@ -1,0 +1,22 @@
+{
+  "key": "speaker_labeling",
+  "name": "Speaker Labeling",
+  "role": "Transcript speaker separation",
+  "description": "Labels each transcript segment of an uploaded recording as interviewer or candidate.",
+  "prompt_file": "prompts/speaker_labeling.md",
+  "tools": [],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {},
+  "output_schema": {
+    "labels": [
+      {
+        "i": "segment index",
+        "speaker": "interviewer|candidate"
+      }
+    ]
+  },
+  "config": {
+    "max_tokens": 2500
+  }
+}

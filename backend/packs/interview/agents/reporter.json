@@ -20,7 +20,8 @@
     "competencies": [
       {
         "name": "string",
-        "score": "number",
+        "weight": "number",
+        "score": "1-5",
         "confidence": "number",
         "evidence": [
           "string"
@@ -48,6 +49,7 @@
         }
       }
     ],
-    "max_tokens": 2500
+    "max_tokens": 2500,
+    "postprocess": "interview.finalize_report"
   }
 }

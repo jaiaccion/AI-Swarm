@@ -2,20 +2,27 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { Approval } from '../api/types'
+import { CompareTable, Evidence } from './InterviewDetail'
 import { Badge, Empty, ErrorBox, Json, Loading, PageHead, fmt } from '../components/ui'
 
 function Report({ p }: { p: any }) {
   const r = p?.report ?? p
+  const iid = p?.input?.interview_id as string | undefined
+  const iv = useQuery({ queryKey: ['interview', iid], queryFn: () => api.interview(iid!), enabled: !!iid })
   if (!r || typeof r !== 'object') return <Json v={p} />
+  const comps = r.competencies ?? r.scores
   return (
     <div>
-      {r.recommendation && <p><b>Recommendation:</b> <Badge s={String(r.recommendation).toLowerCase().includes('no') ? 'rejected' : 'approved'} /> {String(r.recommendation)}</p>}
+      {r.recommendation && <p><b>Recommendation:</b> <Badge s={String(r.recommendation).toLowerCase().includes('no') ? 'rejected' : 'approved'} /> {String(r.recommendation).replace(/_/g, ' ')}</p>}
+      {r.overall_score != null && <p><b>Overall score (weighted, /5):</b> {r.overall_score}</p>}
       {r.summary && <p>{String(r.summary)}</p>}
-      {Array.isArray(r.competencies ?? r.scores) && (
-        <table><thead><tr><th>Competency</th><th>Score</th><th>Confidence</th><th>Evidence</th></tr></thead><tbody>
-          {(r.competencies ?? r.scores).map((c: any, i: number) => <tr key={i}><td>{c.name ?? c.competency}</td><td>{c.score}</td><td>{c.confidence}</td><td>{c.evidence}</td></tr>)}
+      {Array.isArray(comps) && (
+        <table><thead><tr><th>Competency</th><th>Weight</th><th>Score</th><th>Confidence</th><th>Evidence</th></tr></thead><tbody>
+          {comps.map((c: any, i: number) => <tr key={i}><td>{c.name ?? c.competency}</td><td>{c.weight != null ? `${c.weight}%` : ''}</td><td>{c.score}</td><td>{c.confidence}</td><td><Evidence c={c} /></td></tr>)}
         </tbody></table>
       )}
+      {iv.data?.comparison && <CompareTable cmp={iv.data.comparison} />}
+      {iv.data && !iv.data.comparison && <p className="muted small">No human scores entered yet (Interviews, Evaluation tab).</p>}
       <details style={{ marginTop: 10 }}><summary className="muted small">Raw payload</summary><Json v={p} /></details>
     </div>
   )

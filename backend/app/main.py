@@ -55,6 +55,7 @@ async def _warm():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await base.init_db()
+    await packs.run_migrations()
     await packs.seed_all()
     await executor.recover_after_restart()
     task = asyncio.create_task(_warm())

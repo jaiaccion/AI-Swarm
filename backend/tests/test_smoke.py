@@ -132,3 +132,32 @@ def test_agent_execute_with_mocked_llm_and_tool(monkeypatch):
         assert False
     except Exception as exc:  # noqa: BLE001
         assert "not permitted" in str(exc)
+
+
+def test_weighted_score_and_compare():
+    from packs.interview.mcp_servers._common import compare_scores, score_against_rubric
+    rubric = [{"name": "A", "weight": 60}, {"name": "B", "weight": 40}, {"name": "C", "weight": 10}]
+    segs = [{"time": "00:05", "text": "I built a queue with retries"}]
+    out = score_against_rubric({"competencies": [
+        {"name": "A", "score": 5, "confidence": 0.9, "evidence": ["built a queue with retries"]},
+        {"name": "B", "score": 2, "evidence": ["made up quote"]}]}, rubric, segs)
+    assert out["overall_score"] == 3.8 and out["not_assessed"] == ["C"]  # (60*5+40*2)/100, computed in code
+    assert out["competencies"][0]["evidence_refs"][0]["time"] == "00:05"
+    assert out["competencies"][1]["evidence"] == []  # unverifiable quote dropped
+    cmp = compare_scores(out["competencies"], {"scores": {"A": 2, "B": 2}}, rubric)
+    assert cmp["disagreements"] == ["A"] and cmp["agreement_pct"] == 62.5
+
+
+def test_chunk_splitting_and_skills():
+    from packs.interview.mcp_servers._common import extract_skills, plan_chunks
+    assert plan_chunks(1300, 600) == [(0.0, 600.0), (600.0, 600.0), (1200.0, 100.0)]
+    assert plan_chunks(1210, 600) == [(0.0, 600.0), (600.0, 610.0)]  # tiny tail merged
+    assert "Python" in extract_skills("We use Python and Kubernetes")
+
+
+def test_intake_requires_fields():
+    from app.main import app
+    c = TestClient(app)
+    tok = c.post("/api/auth/login", json={"username": "admin", "password": "pass@123"}).json()["access_token"]
+    r = c.post("/api/interview/interviews/intake", json={"name": "A", "job_title": "X"}, headers={"Authorization": f"Bearer {tok}"})
+    assert r.status_code == 400 and "description" in r.json()["detail"]

@@ -27,13 +27,14 @@ async def transcribe(audio_b64: str, mime: str = "audio/webm") -> dict:
     if engine == "groq":
         if not settings.groq_configured:
             return {"error": "Groq is not configured; set GROQ_API_KEY or switch speech engine to local"}
-        ext = "wav" if "wav" in mime else "ogg" if "ogg" in mime else "mp4" if "mp4" in mime else "webm"
-        async with httpx.AsyncClient(timeout=60) as c:
+        ext = ("wav" if "wav" in mime else "ogg" if "ogg" in mime else "mp4" if "mp4" in mime
+               else "mp3" if "mpeg" in mime or "mp3" in mime else "webm")
+        async with httpx.AsyncClient(timeout=180) as c:
             r = await c.post(GROQ_STT, headers={"Authorization": f"Bearer {settings.groq_api_key}"},
                              data={"model": "whisper-large-v3", "response_format": "verbose_json"},
                              files={"file": (f"chunk.{ext}", data, mime)})
         if r.status_code >= 400:
-            return {"error": f"Groq transcription failed ({r.status_code})"}
+            return {"error": f"Groq transcription failed ({r.status_code}): {r.text[:160]}"}
         j = r.json()
         segs = [{"start": s.get("start", 0), "text": s["text"].strip()} for s in j.get("segments", []) if s["text"].strip()]
         return {"engine": "groq", "text": (j.get("text") or "").strip(), "segments": segs}

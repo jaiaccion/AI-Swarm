@@ -43,13 +43,22 @@ export interface GraphNode { id: string; label: string; name: string; props: Jso
 export interface GraphEdge { id: string; source: string; target: string; type: string }
 export interface McpTool { name: string; description: string; input_schema: Json }
 export interface McpServer { id: string; name: string; description: string; transport: string; status: 'ok' | 'down'; tools: McpTool[]; allowed_agents: string[] }
-export interface Job { id: string; title: string; description: string; skills: string[]; created_at: string }
+export interface Level { [k: string]: string }
+export interface RubricItem { name: string; weight: number; description: string; levels: Level }
+export interface Job { id: string; title: string; description: string; skills: string[]; rubric: RubricItem[] | null; rubric_effective: RubricItem[]; rubric_is_default: boolean; jd_filename: string; fingerprint: string; created_at: string }
 export interface Candidate { id: string; name: string; email: string; resume_text: string; created_at: string }
-export interface Segment { id: string; speaker: 'interviewer' | 'candidate'; text: string; ts: string }
+export interface Segment { id: string; speaker: 'interviewer' | 'candidate'; text: string; ts: string; source: string; start_sec: number | null; time: string }
 export interface Suggestion { id: string; text: string; ts: string }
+export interface Recording { status: 'none' | 'uploaded' | 'converting' | 'transcribing' | 'labeling' | 'done' | 'failed'; stage?: string; percent?: number; filename?: string; size?: number; duration_sec?: number | null; segments?: number; error?: string | null; warnings?: string[] }
+export interface CompareRow { name: string; weight: number; ai: number | null; human: number | null; diff: number | null; disagree: boolean }
+export interface Comparison { rows: CompareRow[]; compared: number; avg_abs_diff: number | null; agreement_pct: number | null; disagreements: string[]; human_overall: number | null; recommendation: string | null }
+export interface HumanScores { scores: Record<string, number>; recommendation?: string | null; notes?: string; by?: string; at?: string }
+export interface Accuracy { interviews: number; avg_agreement_pct: number | null; avg_abs_diff: number | null; disagreements: number; recommendation_match_pct: number | null; items: { interview_id: string; candidate: string; job: string; agreement_pct: number; disagreements: number }[] }
 export interface Interview {
   id: string; job_id: string; candidate_id: string
-  status: 'scheduled' | 'screened' | 'live' | 'completed' | 'evaluated' | 'approved' | 'rejected'
+  status: 'scheduled' | 'screened' | 'live' | 'transcribed' | 'evaluating' | 'completed' | 'evaluated' | 'approved' | 'rejected'
   screening: Json; evaluation: Json; report: Json; run_ids: string[]; created_at: string
-  segments?: Segment[]; suggestions?: Suggestion[]
+  job: Job | null; candidate: Candidate | null; evaluation_stale: boolean; screening_stale: boolean
+  human_scores: HumanScores | null; recording: Recording | null; comparison: Comparison | null
+  segments?: Segment[]; suggestions?: Suggestion[]; job_reused?: boolean; job_forked?: boolean
 }

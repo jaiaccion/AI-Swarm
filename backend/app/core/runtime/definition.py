@@ -46,6 +46,12 @@ def validate(defn: dict, known_agents: set[str] | None = None) -> list[str]:
             errors.append(f"Edge {e['id']} is a self-loop")
         out[e["source"]].append(e)
         inc[e["target"]].append(e)
+    types = {n.get("id"): n.get("type") for n in nodes}
+    for e in edges:
+        if (e.get("condition") or "").strip() and types.get(e.get("source")) not in (None, "condition"):
+            errors.append(f"Edge {e['id']} has a condition but its source is not a condition node (it would be ignored)")
+    if len(edges) != len({(e["source"], e["target"]) for e in edges}):
+        errors.append("Duplicate edges between the same pair of nodes")
     for n in nodes:
         t, nid = n.get("type"), n.get("id")
         if t not in NODE_TYPES:

@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     packs_dir: str = str(BACKEND_DIR / "packs")
     rag_min_score: float = 0.35
+    data_dir: str = str(BACKEND_DIR / "data")  # uploaded recordings (temporary), created on demand
+    max_recording_mb: int = 500
+    max_recording_minutes: int = 180
 
     @property
     def groq_configured(self) -> bool:

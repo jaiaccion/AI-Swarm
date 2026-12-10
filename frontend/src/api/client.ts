@@ -89,17 +89,18 @@ export const api = {
   mcpServers: () => get<T.McpServer[]>('/mcp/servers'),
   callTool: (id: string, tool: string, args: any) => post<{ result: any }>(`/mcp/servers/${id}/tools/${encodeURIComponent(tool)}/call`, { args }),
 
-  jobs: () => get<T.Job[]>('/interview/jobs'),
-  createJob: (b: Partial<T.Job>) => post<T.Job>('/interview/jobs', b),
-  candidates: () => get<T.Candidate[]>('/interview/candidates'),
-  createCandidate: (b: { name: string; email: string; resume_text?: string }) => post<T.Candidate>('/interview/candidates', b),
-  createCandidateFile: (name: string, email: string, file: File) => {
-    const f = new FormData(); f.append('name', name); f.append('email', email); f.append('resume', file)
-    return req<T.Candidate>('POST', '/interview/candidates', f, true)
-  },
   interviews: () => get<T.Interview[]>('/interview/interviews'),
   interview: (id: string) => get<T.Interview>(`/interview/interviews/${id}`),
-  createInterview: (b: { job_id: string; candidate_id: string }) => post<T.Interview>('/interview/interviews', b),
+  intake: (f: FormData) => req<T.Interview>('POST', '/interview/interviews/intake', f, true),
+  updateInterview: (id: string, f: FormData) => req<T.Interview>('PUT', `/interview/interviews/${id}`, f, true),
+  saveRubric: (id: string, rubric: T.RubricItem[] | null) => put<T.Interview>(`/interview/interviews/${id}/rubric`, { rubric }),
+  suggestRubric: (id: string, b: { provider: string; model: string }) => post<{ rubric: T.RubricItem[] }>(`/interview/interviews/${id}/rubric/suggest`, b),
+  saveHuman: (id: string, b: { scores: Record<string, number | null>; recommendation?: string | null; notes?: string }) => put<T.Interview>(`/interview/interviews/${id}/human-scores`, b),
+  accuracy: () => get<T.Accuracy>('/interview/accuracy'),
+  patchSegment: (id: string, sid: string, b: { speaker?: string; text?: string }) => put(`/interview/interviews/${id}/segments/${sid}`, b),
+  recording: (id: string) => get<T.Recording>(`/interview/interviews/${id}/recording`),
+  uploadRecording: (id: string, file: File, provider: string, model: string) => { const f = new FormData(); f.append('file', file); return req<T.Recording>('POST', `/interview/interviews/${id}/recording${qs({ provider, model })}`, f, true) },
+  relabel: (id: string, b: { provider: string; model: string }) => post<T.Recording>(`/interview/interviews/${id}/recording/relabel`, b),
   screen: (id: string, b: { provider: string; model: string }) => post<T.Run>(`/interview/interviews/${id}/screen`, b),
   addSegment: (id: string, b: { speaker: string; text: string }) => post(`/interview/interviews/${id}/segments`, b),
   suggest: (id: string, b: { provider: string; model: string }) => post<{ suggestions: string[]; run_id: string }>(`/interview/interviews/${id}/suggest`, b),
@@ -108,4 +109,19 @@ export const api = {
 
 export function openWs(path: string): WebSocket {
   return new WebSocket(`${WS_URL}${path}?token=${encodeURIComponent(getToken() || '')}`)
+}
+
+/** WebSocket that reconnects with backoff until close() is called. onMessage receives parsed JSON. */
+export function openWsRetry(path: string, onMessage: (m: any) => void, onState?: (live: boolean) => void) {
+  let ws: WebSocket | null = null, stopped = false, tries = 0, timer: any
+  const connect = () => {
+    if (stopped) return
+    ws = openWs(path)
+    ws.onopen = () => { tries = 0; onState?.(true) }
+    ws.onmessage = ev => { try { onMessage(JSON.parse(ev.data)) } catch { /* ignore */ } }
+    ws.onclose = () => { onState?.(false); if (!stopped) timer = setTimeout(connect, Math.min(1000 * 2 ** tries++, 15000)) }
+    ws.onerror = () => ws?.close()
+  }
+  connect()
+  return { close: () => { stopped = true; clearTimeout(timer); ws?.close() } }
 }

@@ -12,7 +12,7 @@ function SwNode({ data }: NodeProps) {
   return (
     <div className={`sw-node ${d.type}`}>
       <Handle type="target" position={Position.Left} />
-      <small>{d.type}</small>{d.label}{d.agent_key && <div style={{ fontSize: 10, opacity: 0.7 }}>{d.agent_key}</div>}
+      <small>{d.type}</small>{d.label}{d.agent_key && <div style={{ fontSize: 12, opacity: 0.7 }}>{d.agent_key}</div>}
       <Handle type="source" position={Position.Right} />
     </div>
   )

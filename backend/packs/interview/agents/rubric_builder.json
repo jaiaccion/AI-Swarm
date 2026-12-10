@@ -1,0 +1,30 @@
+{
+  "key": "rubric_builder",
+  "name": "Rubric Builder",
+  "role": "Scoring rubric designer",
+  "description": "Suggests a weighted 1-5 scoring rubric (competencies with level descriptors) from the job description.",
+  "prompt_file": "prompts/rubric_builder.md",
+  "tools": [],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {},
+  "output_schema": {
+    "competencies": [
+      {
+        "name": "string",
+        "weight": "percent, sums to 100",
+        "description": "string",
+        "levels": {
+          "1": "string",
+          "2": "string",
+          "3": "string",
+          "4": "string",
+          "5": "string"
+        }
+      }
+    ]
+  },
+  "config": {
+    "max_tokens": 3000
+  }
+}

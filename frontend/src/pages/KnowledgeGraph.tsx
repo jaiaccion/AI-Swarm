@@ -33,10 +33,10 @@ export default function KnowledgeGraph() {
         id: x.id,
         position: n > 12 ? { x: R * Math.cos(a) + R, y: R * Math.sin(a) + R } : { x: (i % cols) * 190, y: Math.floor(i / cols) * 110 },
         data: { label: x.name || x.label },
-        style: { background: color(x.label), color: '#fff', border: 'none', borderRadius: 10, fontSize: 11, padding: 8, width: 'auto', minWidth: 80 },
+        style: { background: color(x.label), color: '#fff', border: 'none', borderRadius: 10, fontSize: 13, padding: 8, width: 'auto', minWidth: 80 },
       }
     }))
-    setEdges(g.data.edges.map(e => ({ id: e.id, source: e.source, target: e.target, label: e.type, labelStyle: { fontSize: 9 } })))
+    setEdges(g.data.edges.map(e => ({ id: e.id, source: e.source, target: e.target, label: e.type, labelStyle: { fontSize: 12 } })))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [g.data, labels.join()])
 

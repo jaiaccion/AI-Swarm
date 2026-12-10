@@ -2,7 +2,7 @@
   "key": "evaluator",
   "name": "Evaluator",
   "role": "Evidence-based evaluator",
-  "description": "Scores each competency with evidence quotes and confidence.",
+  "description": "Scores the candidate's answers strictly against the job rubric (1-5) with evidence quotes; the weighted overall is computed in code.",
   "prompt_file": "prompts/evaluator.md",
   "tools": [
     "candidates.get_transcript",
@@ -17,16 +17,15 @@
   "output_schema": {
     "competencies": [
       {
-        "name": "string",
-        "score": "0-10",
+        "name": "exact rubric competency name",
+        "score": "1-5",
         "confidence": "0-1",
         "evidence": [
-          "string"
+          "exact quote from the candidate"
         ],
         "reasoning": "string"
       }
     ],
-    "overall_score": "number",
     "recommendation": "strong_hire|hire|no_hire|strong_no_hire",
     "summary": "string",
     "strengths": [
@@ -36,7 +35,7 @@
       "string"
     ],
     "not_assessed": [
-      "string"
+      "rubric competency names with no evidence"
     ]
   },
   "config": {
@@ -56,7 +55,13 @@
         "as": "interview"
       }
     ],
-    "postprocess": "interview.ground_evidence",
-    "max_tokens": 2500
+    "postprocess": "interview.score_rubric",
+    "max_tokens": 3000,
+    "llm_exclude": [
+      "transcript.transcript",
+      "transcript.candidate_segments",
+      "transcript.asked"
+    ],
+    "tool_chars": 12000
   }
 }

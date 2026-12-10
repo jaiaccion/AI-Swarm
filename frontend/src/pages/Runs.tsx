@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, openWs } from '../api/client'
+import { api, openWsRetry } from '../api/client'
 import type { Step } from '../api/types'
 import { Badge, Empty, ErrorBox, Json, Loading, Modal, ModelPicker, PageHead, fmt, num, parseJson, useModelChoice } from '../components/ui'
 
@@ -56,14 +56,9 @@ function Detail({ id }: { id: string }) {
   const q = useQuery({ queryKey: ['run', id], queryFn: () => api.run(id) })
   const [live, setLive] = useState(false)
   useEffect(() => {
-    let ws: WebSocket | null = null
-    try {
-      ws = openWs(`/ws/runs/${id}`)
-      ws.onopen = () => setLive(true); ws.onclose = () => setLive(false)
-      ws.onmessage = () => qc.invalidateQueries({ queryKey: ['run', id] })
-    } catch { /* ignore */ }
+    const sock = openWsRetry(`/ws/runs/${id}`, m => { if (m?.data?.message !== 'keepalive') qc.invalidateQueries({ queryKey: ['run', id] }) }, setLive)
     const t = setInterval(() => { const st = qc.getQueryData<any>(['run', id])?.status; if (st === 'running' || st === 'queued') qc.invalidateQueries({ queryKey: ['run', id] }) }, 5000)
-    return () => { ws?.close(); clearInterval(t) }
+    return () => { sock.close(); clearInterval(t) }
   }, [id, qc])
   const cancel = useMutation({ mutationFn: () => api.cancelRun(id), onSuccess: () => q.refetch() })
   const retry = useMutation({ mutationFn: () => api.retryRun(id), onSuccess: r => nav(`/runs/${r.id}`) })

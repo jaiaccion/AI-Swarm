@@ -177,7 +177,8 @@ class RunContext:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            await self._finish_step(step_id, "failed", error=str(exc)[:1000], started=t0)
+            await self._finish_step(step_id, "failed", tokens=getattr(exc, "tokens", 0) or 0,
+                                    error=str(exc)[:1000], started=t0)
             raise
 
     async def run_async(self, node, state):
@@ -191,7 +192,8 @@ class RunContext:
             try:
                 await self._exec_agent(node, snap_state, step_id, t0)
             except Exception as exc:  # noqa: BLE001 - async branch failures do not fail the run
-                await self._finish_step(step_id, "failed", error=str(exc)[:1000], started=t0)
+                await self._finish_step(step_id, "failed", tokens=getattr(exc, "tokens", 0) or 0,
+                                        error=str(exc)[:1000], started=t0)
 
         self.bg.append(asyncio.create_task(bg()))
         return {"async": "started", "step_id": step_id}
@@ -298,7 +300,9 @@ async def _mark_cancelled(run_id: str):
     async with SessionLocal() as s, s.begin():
         await s.execute(update(RunStep).where(RunStep.run_id == run_id, RunStep.status.in_(["running", "waiting", "pending"]))
                         .values(status="failed", error="cancelled", finished_at=utcnow()))
-    await asyncio.shield(_set_run(run_id, status="cancelled", finished_at=utcnow()))
+        snap = (await s.get(Run, run_id)).snapshot or {}
+    run = await asyncio.shield(_set_run(run_id, status="cancelled", finished_at=utcnow()))
+    await packs.fire_hooks(snap.get("swarm_key", ""), "cancelled", run, {})  # lets packs roll back their own status
 
 
 async def resume_run(run_id: str) -> None:

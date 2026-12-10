@@ -71,3 +71,18 @@ Interview: `{id, job_id, candidate_id, status:"scheduled"|"screened"|"live"|"com
 - `POST /interview/interviews/{id}/suggest` `{provider, model}` → `{suggestions:[string], run_id}`
 - `POST /interview/interviews/{id}/evaluate` `{provider, model}` → starts swarm `interview-evaluation` (ends at approval gate), returns Run
 - `WS /ws/interview/{id}/audio?token=` client sends binary audio chunks (webm/opus, ~4s); server sends `{type:"segment", data:{speaker,text,ts}}`, `{type:"suggestions", data:[string]}`, `{type:"error", data}`
+
+
+## Interview pack additions (v2)
+Status values: `scheduled, screened, live, transcribed, evaluating, evaluated, approved, rejected` (+ legacy `completed`).
+Interview objects now also carry `job` (with `rubric`, `rubric_effective`, `rubric_is_default`, `fingerprint`), `candidate`, `recording`, `human_scores`,
+`comparison`, `evaluation_stale`, `screening_stale`; segments carry `source` (live|typed|recording), `start_sec`, `time` (mm:ss).
+- `POST /interview/interviews/intake` multipart or JSON: `name, email, job_title, job_description | jd_file(.pdf/.docx/.txt/.md), skills (comma list, optional; blank = heuristic extraction), resume_text | resume(file)` -> interview detail (+`job_reused`). Job is reused when title (case-insens.) and JD text match.
+- `PUT /interview/interviews/{id}` same fields, all optional (unsent = unchanged). A job shared with other interviews is forked first (`job_forked: true`). Previous evaluation is kept; `evaluation_stale` becomes true.
+- `PUT /interview/interviews/{id}/rubric` `{rubric:[{name,weight,description,levels:{"1".."5"}}] | null}` (null = default); weights normalised to 100.
+- `POST /interview/interviews/{id}/rubric/suggest` `{provider, model}` -> `{rubric}` (not saved; agent `rubric_builder`).
+- `PUT /interview/interviews/{id}/segments/{sid}` `{speaker?, text?}` (flip speaker).
+- `POST /interview/interviews/{id}/recording?provider=&model=` multipart `file` (mp3,wav,m4a,webm,mp4,mov,ogg,flac,aac; max `MAX_RECORDING_MB`=500, `MAX_RECORDING_MINUTES`=180) -> 202 recording state. `GET .../recording` -> `{status: none|uploaded|converting|transcribing|labeling|done|failed, stage, percent, filename, size, duration_sec, segments, warnings[], error}`. `POST .../recording/relabel` `{provider, model}` re-runs speaker labelling (agent `speaker_labeling`).
+- `PUT /interview/interviews/{id}/human-scores` `{scores:{competency: 1-5|null}, recommendation?, notes?}` (audited `interview.human_scores`).
+- `GET /interview/accuracy` -> `{interviews, avg_agreement_pct, avg_abs_diff, disagreements, recommendation_match_pct, items[]}`.
+- Evaluation output: `competencies[{name, weight, score 1-5, confidence, evidence[], evidence_refs[{quote,time}], reasoning}]`, `overall_score` (weighted, computed in code), `scale:"1-5"`, `coverage`, `not_assessed`, `rubric`, `job_fingerprint`. `comparison`: `{rows[{name,weight,ai,human,diff,disagree}], agreement_pct, avg_abs_diff, disagreements[], human_overall}`; disagree = |diff| >= 2, agreement = 100*(1-mean|diff|/4).
