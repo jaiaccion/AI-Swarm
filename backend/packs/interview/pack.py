@@ -23,7 +23,7 @@ from packs.interview import live
 from packs.interview import recording as rec
 from packs.interview.mcp_servers._common import (clean_rubric, compare_scores, compute_ats, default_rubric, extract_document_text,
                                                  extract_skills, finalize_report_output, rubric_fingerprint,
-                                                 score_against_rubric, stamp)
+                                                 role_level_of, score_against_rubric, stamp)
 from packs.interview.models import Candidate, Interview, Job, Report, Suggestion, TranscriptSegment
 
 log = logging.getLogger("interview")
@@ -974,7 +974,7 @@ def score_rubric(output: dict, ctx: dict) -> dict:
     rubric = ((iv.get("job") or {}).get("rubric")) or default_rubric()
     segs = (tool.get("transcript") or {}).get("candidate_segments") or []
     turns = (tool.get("transcript") or {}).get("turns") or []
-    return score_against_rubric(output, rubric, segs, turns, ((iv.get("ats") or {}).get("detected_level")))
+    return score_against_rubric(output, rubric, segs, turns, role_level_of(iv.get("job")))
 
 
 def ats_post(output: dict, ctx: dict) -> dict:

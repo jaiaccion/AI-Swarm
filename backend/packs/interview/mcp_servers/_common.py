@@ -151,6 +151,21 @@ DIFF_WEIGHT = {"easy": 1.0, "medium": 2.0, "hard": 3.0}  # a good answer to a ha
 ROLE_LEVELS = ("junior", "mid", "senior")
 
 
+def role_level_of(job: dict | None) -> str | None:
+    """Level the ROLE asks for (not the candidate's), from the job title first, then years in the JD."""
+    job = job or {}
+    title = (job.get("title") or "").lower()
+    if re.search(r"\b(senior|sr\.?|lead|principal|staff|architect|head)\b", title):
+        return "senior"
+    if re.search(r"\b(junior|jr\.?|intern|graduate|trainee|entry|associate)\b", title):
+        return "junior"
+    m = re.search(r"(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2}\s*)?(?:years|yrs)", (job.get("description") or "").lower())
+    if m:
+        y = int(m.group(1))
+        return "senior" if y >= 5 else "junior" if y <= 2 else "mid"
+    return "mid" if title else None
+
+
 def level_from_score(overall: float | None) -> str | None:
     return None if overall is None else "junior" if overall < 2.6 else "mid" if overall < 3.8 else "senior"
 
