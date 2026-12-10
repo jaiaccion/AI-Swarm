@@ -36,8 +36,8 @@ export default function Interviews() {
       <div className="card">
         <h3>Candidates</h3>
         {ints.data?.length === 0 ? <Empty>No candidates yet. Click “+ Candidate” to add one with a job description.</Empty> : (
-          <table><thead><tr><th>Candidate</th><th>Job</th><th>Status</th><th>Created</th><th /></tr></thead><tbody>
-            {ints.data?.map(i => <tr key={i.id}><td><b>{i.candidate?.name}</b><div className="muted small">{i.candidate?.email}</div></td><td>{i.job?.title}</td><td><Badge s={i.status} /></td><td>{fmt(i.created_at)}</td><td><Link to={`/interviews/${i.id}`}>Open</Link></td></tr>)}
+          <table><thead><tr><th>Candidate</th><th>Job</th><th>ATS score</th><th>Status</th><th>Created</th><th /></tr></thead><tbody>
+            {ints.data?.map(i => <tr key={i.id}><td><b>{i.candidate?.name}</b><div className="muted small">{i.candidate?.email}</div></td><td>{i.job?.title}</td><td>{i.ats ? <><b>{i.ats.ats_score}</b><span className="muted small"> /100{i.ats.detected_level ? ` · ${i.ats.detected_level}` : ''}</span></> : <span className="muted small">not analyzed</span>}</td><td><Badge s={i.status} /></td><td>{fmt(i.created_at)}</td><td><Link to={`/interviews/${i.id}`}>Open</Link></td></tr>)}
           </tbody></table>
         )}
       </div>

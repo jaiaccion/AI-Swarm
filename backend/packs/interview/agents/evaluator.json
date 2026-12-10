@@ -2,7 +2,7 @@
   "key": "evaluator",
   "name": "Evaluator",
   "role": "Evidence-based evaluator",
-  "description": "Scores the candidate's answers strictly against the job rubric (1-5) with evidence quotes; the weighted overall is computed in code.",
+  "description": "Scores the candidate's answers against the job rubric (1-5), weighting question difficulty, with evidence quotes; per-question breakdown; the weighted overall is computed in code.",
   "prompt_file": "prompts/evaluator.md",
   "tools": [
     "candidates.get_transcript",
@@ -36,7 +36,17 @@
     ],
     "not_assessed": [
       "rubric competency names with no evidence"
-    ]
+    ],
+    "questions": [
+      {
+        "i": "turn index from tool_results.transcript.turns",
+        "difficulty": "easy|medium|hard (only if the turn has none)",
+        "competency": "rubric name (only if the turn has none)",
+        "quality": "1-5",
+        "note": "short"
+      }
+    ],
+    "level_demonstrated": "junior|mid|senior"
   },
   "config": {
     "pre_tools": [
@@ -56,7 +66,7 @@
       }
     ],
     "postprocess": "interview.score_rubric",
-    "max_tokens": 3000,
+    "max_tokens": 3800,
     "llm_exclude": [
       "transcript.transcript",
       "transcript.candidate_segments",

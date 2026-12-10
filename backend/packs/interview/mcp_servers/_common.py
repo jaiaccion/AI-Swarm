@@ -147,10 +147,43 @@ def locate_quote(quote: str, segs: list[dict]) -> str | None:
     return next((tm for a, b, tm in spans if a <= at < b), None)
 
 
-def score_against_rubric(output: dict, rubric: list[dict], candidate_segs: list[dict]) -> dict:
+DIFF_WEIGHT = {"easy": 1.0, "medium": 2.0, "hard": 3.0}  # a good answer to a hard question counts more
+ROLE_LEVELS = ("junior", "mid", "senior")
+
+
+def level_from_score(overall: float | None) -> str | None:
+    return None if overall is None else "junior" if overall < 2.6 else "mid" if overall < 3.8 else "senior"
+
+
+def question_breakdown(output: dict, turns: list[dict]) -> list[dict]:
+    """Per-question rows: question text/time/difficulty come from code (live log), quality/note from the evaluator."""
+    llm = {}
+    for q in output.get("questions") or []:
+        try:
+            llm[int(q["i"])] = q
+        except (TypeError, ValueError, KeyError):
+            continue
+    rows = []
+    for t in turns or []:
+        q = llm.get(t.get("i"))
+        quality = _clamp_score(q.get("quality")) if q else None
+        if quality is None:
+            continue
+        d = str(t.get("difficulty") or q.get("difficulty") or "").lower()
+        rows.append({"i": t["i"], "question": str(t.get("question") or "")[:300], "time": t.get("time"),
+                     "difficulty": d if d in DIFF_WEIGHT else "medium",
+                     "difficulty_source": "live" if t.get("difficulty") else "model",
+                     "competency": str(t.get("competency") or q.get("competency") or "")[:120],
+                     "quality": quality, "note": str(q.get("note") or "")[:300]})
+    return rows
+
+
+def score_against_rubric(output: dict, rubric: list[dict], candidate_segs: list[dict],
+                         turns: list[dict] | None = None, role_level: str | None = None) -> dict:
     """Map the evaluator output onto the rubric: 1-5 score per rubric competency, evidence verified against the
     candidate's own speech (with timestamps), overall computed here (never trusted from the LLM)."""
     llm = [c for c in (output.get("competencies") or []) if isinstance(c, dict)]
+    rows = question_breakdown(output, turns or [])
     comps, not_assessed = [], [str(x) for x in (output.get("not_assessed") or [])]
     for r in rubric:
         key = norm(r["name"])
@@ -179,6 +212,12 @@ def score_against_rubric(output: dict, rubric: list[dict], candidate_segs: list[
             item["note"] = "No evidence quote could be verified in the candidate's answers"
         elif not ev:
             item["note"] = "No evidence quoted"
+        qs = [q for q in rows if q["competency"] and (norm(q["competency"]) == key or key in norm(q["competency"])
+                                                    or norm(q["competency"]) in key)]
+        if qs:  # blend the model's holistic score with the difficulty-weighted mean of its question qualities
+            wq = sum(DIFF_WEIGHT[q["difficulty"]] * q["quality"] for q in qs) / sum(DIFF_WEIGHT[q["difficulty"]] for q in qs)
+            item.update(llm_score=score, question_weighted_score=round(wq, 2), questions=len(qs),
+                        score=round((score + wq) / 2, 1))
         comps.append(item)
     overall = weighted_overall(comps)
     total_w = sum(r["weight"] for r in rubric) or 1
@@ -187,7 +226,71 @@ def score_against_rubric(output: dict, rubric: list[dict], candidate_segs: list[
                   score_based_recommendation=recommendation_for(overall))
     if output.get("recommendation") not in ("strong_hire", "hire", "no_hire", "strong_no_hire"):
         output["recommendation"] = recommendation_for(overall)
+    output["question_breakdown"] = rows
+    output.pop("questions", None)
+    prof = {}
+    for d in DIFF_WEIGHT:
+        qd = [q["quality"] for q in rows if q["difficulty"] == d]
+        if qd:
+            prof[d] = {"count": len(qd), "avg_quality": round(sum(qd) / len(qd), 2)}
+    output["difficulty_profile"] = prof
+    lvl = str(output.get("level_demonstrated") or "").lower()
+    output["level_demonstrated"] = lvl if lvl in ROLE_LEVELS else level_from_score(overall)
+    rl = (role_level or "").lower()
+    output["role_level"] = rl if rl in ROLE_LEVELS else None
+    if output["role_level"] and output["level_demonstrated"]:
+        d = ROLE_LEVELS.index(output["level_demonstrated"]) - ROLE_LEVELS.index(output["role_level"])
+        output["level_vs_role"] = "below" if d < 0 else "above" if d > 0 else "meets"
     return output
+
+
+# ---------------------------------------------------------------- ATS (weights and total computed in code)
+ATS_WEIGHTS = {"skills_match": 35, "experience_relevance": 25, "seniority_fit": 15,
+               "education_certifications": 10, "keyword_match": 15}
+ATS_LABELS = {"skills_match": "Skills match", "experience_relevance": "Experience relevance",
+              "seniority_fit": "Seniority / years fit", "education_certifications": "Education / certifications",
+              "keyword_match": "Keyword match"}
+
+
+def compute_ats(output: dict, resume_text: str) -> dict:
+    """LLM ATS output -> verified result: keywords grounded in the resume, keyword score and total computed here."""
+    resume = norm(resume_text)
+    def kws(v):
+        out = []
+        for x in v or []:
+            x = str(x).strip()
+            if x and x.lower() not in {y.lower() for y in out}:
+                out.append(x[:60])
+        return out
+    matched, missing = [], kws(output.get("missing_keywords"))
+    for k in kws(output.get("matched_keywords")):
+        (matched if norm(k) and (" " + norm(k) + " ") in (" " + resume + " ") else missing).append(k)
+    missing = [k for k in dict.fromkeys(missing) if k.lower() not in {m.lower() for m in matched}]
+    raw = output.get("breakdown") if isinstance(output.get("breakdown"), (dict, list)) else {}
+    if isinstance(raw, list):
+        raw = {str(x.get("key") or ""): x for x in raw if isinstance(x, dict)}
+    rows, total = [], 0.0
+    for key, w in ATS_WEIGHTS.items():
+        b = raw.get(key) if isinstance(raw.get(key), dict) else {"score": raw.get(key)}
+        try:
+            sc = max(0.0, min(100.0, float(b.get("score"))))
+        except (TypeError, ValueError):
+            sc = 0.0
+        if key == "keyword_match" and (matched or missing):
+            sc = 100.0 * len(matched) / (len(matched) + len(missing))
+        rows.append({"key": key, "label": ATS_LABELS[key], "score": round(sc), "weight": w, "note": str(b.get("note") or "")[:300]})
+        total += sc * w / 100
+    lvl = str(output.get("detected_level") or "").lower()
+    lvl = lvl if lvl in ROLE_LEVELS else None
+    diff = str(output.get("suggested_start_difficulty") or "").lower()
+    if diff not in DIFF_WEIGHT:
+        diff = {"junior": "easy", "mid": "medium", "senior": "hard"}.get(lvl or "mid", "medium")
+    def lst(v, n=8):
+        return [str(x)[:240] for x in (v or []) if str(x).strip()][:n]
+    return {"ats_score": round(total), "breakdown": rows, "matched_keywords": matched[:40], "missing_keywords": missing[:40],
+            "strengths": lst(output.get("strengths")), "gaps": lst(output.get("gaps")), "detected_level": lvl,
+            "suggested_start_difficulty": diff, "summary": str(output.get("summary") or "")[:800],
+            "years_experience": output.get("years_experience") if isinstance(output.get("years_experience"), (int, float)) else None}
 
 
 def compare_scores(ai_comps: list[dict], human: dict | None, rubric: list[dict]) -> dict | None:
@@ -296,5 +399,7 @@ def finalize_report_output(report: dict, ev: dict) -> dict:
              for c in ev.get("competencies") or []]
     report.update(competencies=comps, overall_score=ev.get("overall_score"), scale="1-5",
                   recommendation=ev.get("recommendation") or report.get("recommendation"),
-                  not_assessed=ev.get("not_assessed") or [])
+                  not_assessed=ev.get("not_assessed") or [], question_breakdown=ev.get("question_breakdown") or [],
+                  level_demonstrated=ev.get("level_demonstrated"), role_level=ev.get("role_level"),
+                  level_vs_role=ev.get("level_vs_role"))
     return report

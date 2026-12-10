@@ -1,0 +1,215 @@
+"""Live copilot helpers: turn building, live context for the `live_followup` agent, suggestion post-processing.
+
+Pure functions (unit-tested) plus `build_live_context`, which reads the DB. Also used by the candidates MCP server.
+"""
+import re
+from datetime import timedelta
+
+from packs.interview.mcp_servers._common import default_rubric, norm, stamp
+
+RECENT_TURNS = 6          # turns passed verbatim; older turns are folded into a rolling summary
+DIFFICULTIES = ("easy", "medium", "hard")
+LEVELS = ("junior", "mid", "senior")
+HALLUCINATIONS = {
+    "thank you", "thanks", "thank you very much", "thanks for watching", "thank you for watching", "you", "bye",
+    "bye bye", "goodbye", "please subscribe", "subtitles by the amara org community", "okay", "ok", "so", "uh", "um",
+    "hmm", "mm hmm", "the end", "i m sorry", "thank you so much",
+}
+
+
+def is_noise(text: str, prev_text: str | None = None) -> bool:
+    """True for empty/very short chunks, typical Whisper silence hallucinations, repeated loops and exact repeats."""
+    t = norm(text)
+    if len(t) < 3 or len(re.sub(r"[^a-z]", "", t)) < 2:
+        return True
+    if t in HALLUCINATIONS:
+        return True
+    words = t.split()
+    if len(words) >= 4 and len(set(words)) <= max(1, len(words) // 6):  # "the the the the ..." style loops
+        return True
+    if prev_text and norm(prev_text) == t and len(words) <= 6:
+        return True
+    return False
+
+
+def build_turns(segs: list[dict]) -> list[dict]:
+    """[{speaker, text, time}] segments (time-ordered) -> turns: consecutive same-speaker fragments merged."""
+    turns: list[dict] = []
+    for s in segs:
+        txt = (s.get("text") or "").strip()
+        if not txt:
+            continue
+        if turns and turns[-1]["speaker"] == s["speaker"]:
+            turns[-1]["text"] += " " + txt
+        else:
+            turns.append({"i": len(turns), "speaker": s["speaker"], "text": txt, "time": s.get("time", "")})
+    return turns
+
+
+def last_qa(turns: list[dict]) -> dict | None:
+    """The latest completed exchange: the interviewer turn followed by (at least one) candidate turn."""
+    for k in range(len(turns) - 1, 0, -1):
+        if turns[k]["speaker"] == "candidate" and turns[k - 1]["speaker"] == "interviewer":
+            return {"question_turn": turns[k - 1]["i"], "question": turns[k - 1]["text"], "answer": turns[k]["text"],
+                    "time": turns[k - 1]["time"]}
+    return None
+
+
+def similar(a: str, b: str, threshold: float = 0.6) -> bool:
+    """Is suggested question `a` (mostly) contained in the interviewer's words `b`? Token containment."""
+    wa = [w for w in norm(a).split() if len(w) > 2]
+    wb = set(norm(b).split())
+    return bool(wa) and sum(w in wb for w in wa) / len(wa) >= threshold
+
+
+def match_suggestion(question: str, sets: list[dict]) -> dict | None:
+    for st in reversed(sets or []):
+        for it in st.get("items", []):
+            if similar(it.get("question", ""), question):
+                return it
+    return None
+
+
+def _trim(t: str, n: int) -> str:
+    t = " ".join((t or "").split())
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def compact_ats(ats: dict | None) -> dict | None:
+    if not ats or ats.get("ats_score") is None:
+        return None
+    return {"score": ats.get("ats_score"), "detected_level": ats.get("detected_level"),
+            "suggested_start_difficulty": ats.get("suggested_start_difficulty"),
+            "strengths": (ats.get("strengths") or [])[:4], "gaps": (ats.get("gaps") or [])[:4],
+            "missing_keywords": (ats.get("missing_keywords") or [])[:8], "summary": _trim(ats.get("summary", ""), 300)}
+
+
+def assemble_context(job: dict, cand_name: str, ats: dict | None, copilot: dict | None, segs: list[dict]) -> dict:
+    """Pure context builder for the live_followup agent. Token-aware: recent turns verbatim, older folded."""
+    cp = copilot or {}
+    turns = build_turns(segs)
+    n = len(turns)
+    recent_from = max(0, n - RECENT_TURNS)
+    upto = min(int(cp.get("summary_upto") or 0), recent_from)
+    fold = [{"i": t["i"], "speaker": t["speaker"], "text": _trim(t["text"], 350)} for t in turns[upto:recent_from]]
+    rubric = job.get("rubric") or default_rubric()
+    ats_c = compact_ats(ats)
+    level = (ats_c or {}).get("detected_level") or cp.get("level") or "unknown"
+    prev_set = (cp.get("sets") or [])[-1:] or [{}]
+    qa = last_qa(turns)
+    return {
+        "job": {"title": job.get("title"), "description": _trim(job.get("description", ""), 1400), "skills": (job.get("skills") or [])[:15]},
+        "candidate_name": cand_name,
+        "rubric": [{"name": r["name"], "weight": r.get("weight"), "description": _trim(r.get("description", ""), 110)} for r in rubric],
+        "ats": ats_c,
+        "candidate_level": level,
+        "summary_so_far": cp.get("summary") or "",
+        "turns_to_fold_into_summary": fold,
+        "recent_turns": [{"i": t["i"], "speaker": t["speaker"], "text": _trim(t["text"], 650)} for t in turns[recent_from:]],
+        "questions_asked": [{k: a.get(k) for k in ("question", "difficulty", "competency", "quality", "note")}
+                            for a in (cp.get("asked") or [])[-12:]],
+        "previous_suggestions": [x.get("question") for x in prev_set[-1].get("items", [])],
+        "turn_count": n,
+        "last_exchange": {"question_turn": qa["question_turn"], "question": _trim(qa["question"], 400)} if qa else None,
+        "meta": {"turn_count": n, "fold_to": recent_from, "question_turn": qa["question_turn"] if qa else None,
+                 "question_text": qa["question"] if qa else None, "question_time": qa["time"] if qa else None},
+    }
+
+
+def clean_suggestions(out: dict, asked: list[str]) -> list[dict]:
+    """2-3 well-formed suggestions: dedupe against already-asked questions, normalise difficulty."""
+    seen = {norm(q) for q in asked if q}
+    items = []
+    for x in (out.get("suggestions") or out.get("questions") or []):
+        if isinstance(x, str):
+            x = {"question": x}
+        if not isinstance(x, dict):
+            continue
+        q = str(x.get("question") or x.get("text") or "").strip()
+        if not q or norm(q) in seen:
+            continue
+        seen.add(norm(q))
+        d = str(x.get("difficulty") or "medium").lower().strip()
+        sample = x.get("sample_answer") or x.get("expected_answer") or ""
+        if isinstance(sample, list):
+            sample = "\n".join(f"- {str(b).strip()}" for b in sample if str(b).strip())
+        items.append({"question": q[:500], "why": str(x.get("why") or x.get("reason") or "")[:300],
+                      "difficulty": d if d in DIFFICULTIES else "medium", "competency": str(x.get("competency") or "")[:120],
+                      "sample_answer": str(sample).strip()[:1200]})
+    return items[:3]
+
+
+def live_followup_post(output: dict, ctx: dict) -> dict:
+    """Post-processor for the live_followup agent: clean suggestions, validate the answer assessment, pass meta through."""
+    live = (ctx.get("tool") or {}).get("live") or {}
+    asked = [a.get("question", "") for a in live.get("questions_asked", [])]
+    asked.append((live.get("meta") or {}).get("question_text") or "")
+    out = {"suggestions": clean_suggestions(output, asked)}
+    la = output.get("last_answer") if isinstance(output.get("last_answer"), dict) else {}
+    try:
+        q = max(1.0, min(5.0, float(la.get("quality"))))
+    except (TypeError, ValueError):
+        q = None
+    d = str(la.get("difficulty") or "").lower()
+    out["last_answer"] = {"difficulty": d if d in DIFFICULTIES else None, "competency": str(la.get("competency") or "")[:120],
+                          "quality": q, "note": str(la.get("note") or "")[:300]}
+    lvl = str(output.get("candidate_level") or "").lower()
+    out["candidate_level"] = lvl if lvl in LEVELS else None
+    rs = output.get("rolling_summary")
+    out["rolling_summary"] = str(rs).strip()[:1500] if isinstance(rs, str) and rs.strip() else None
+    out["meta"] = live.get("meta") or {}
+    return out
+
+
+def apply_result(copilot: dict | None, out: dict, reason: str, now_iso: str, set_id: str) -> tuple[dict, dict]:
+    """Fold an agent result into the copilot state. Returns (new_state, new_set)."""
+    cp = dict(copilot or {})
+    meta = out.get("meta") or {}
+    asked = [dict(a) for a in cp.get("asked") or []]
+    qt, la = meta.get("question_text"), out.get("last_answer") or {}
+    if qt and (la.get("quality") is not None or la.get("difficulty")):
+        key = norm(qt)[:90]
+        hit = match_suggestion(qt, cp.get("sets") or [])
+        entry = next((a for a in asked if a.get("key") == key), None)
+        if entry is None:
+            entry = {"key": key, "question": _trim(qt, 400), "time": meta.get("question_time")}
+            asked.append(entry)
+        entry.update(difficulty=(hit or {}).get("difficulty") or la.get("difficulty") or entry.get("difficulty") or "medium",
+                     competency=(hit or {}).get("competency") or la.get("competency") or entry.get("competency") or "",
+                     quality=la.get("quality"), note=la.get("note"), from_suggestion=bool(hit) or entry.get("from_suggestion", False))
+    cp["asked"] = asked[-60:]
+    new_set = {"id": set_id, "ts": now_iso, "reason": reason, "level": out.get("candidate_level"), "items": out.get("suggestions") or []}
+    cp["sets"] = [*(cp.get("sets") or []), new_set][-25:]
+    if out.get("rolling_summary"):
+        cp["summary"], cp["summary_upto"] = out["rolling_summary"], int(meta.get("fold_to") or 0)
+    if out.get("candidate_level"):
+        cp["level"] = out["candidate_level"]
+    cp["updated_at"] = now_iso
+    return cp, new_set
+
+
+def classify_asked_for_turns(turns: list[dict], asked: list[dict]) -> list[dict]:
+    """Attach difficulty/competency from the copilot's asked log to code-extracted Q/A turns (matched by question text)."""
+    out = []
+    for t in turns:
+        m = next((a for a in asked if a.get("key") and (norm(t.get("question", ""))[:90] == a["key"]
+                                                        or similar(a.get("question", ""), t.get("question", ""), 0.8))), None)
+        out.append({**t, **({"difficulty": m.get("difficulty"), "competency": m.get("competency")} if m else {})})
+    return out
+
+
+async def build_live_context(iid: str) -> dict:
+    from sqlalchemy import select
+    from app.db.base import SessionLocal
+    from packs.interview.models import Candidate, Interview, Job, TranscriptSegment
+    async with SessionLocal() as s:
+        i = await s.get(Interview, iid)
+        if not i:
+            return {"error": "interview not found"}
+        job, cand = await s.get(Job, i.job_id), await s.get(Candidate, i.candidate_id)
+        rows = (await s.execute(select(TranscriptSegment).where(TranscriptSegment.interview_id == iid)
+                                .order_by(TranscriptSegment.ts, TranscriptSegment.idx))).scalars().all()
+    t0 = (rows[0].ts - timedelta(seconds=rows[0].start_sec or 0)) if rows else None
+    segs = [{"speaker": x.speaker, "text": x.text, "time": stamp(x.ts, t0)} for x in rows]
+    jd = {"title": job.title, "description": job.description, "skills": job.skills or [], "rubric": job.rubric}
+    return assemble_context(jd, cand.name, i.ats, i.copilot, segs)

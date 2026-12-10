@@ -38,6 +38,8 @@ class Interview(Base):
     run_ids: Mapped[list] = mapped_column(JSONType, default=list)
     human_scores: Mapped[dict | None] = mapped_column(JSONType, nullable=True)  # interviewer's own scoring
     recording: Mapped[dict | None] = mapped_column(JSONType, nullable=True)  # upload/transcription job state
+    ats: Mapped[dict | None] = mapped_column(JSONType, nullable=True)  # profile/ATS analysis (score, breakdown, keywords)
+    copilot: Mapped[dict | None] = mapped_column(JSONType, nullable=True)  # live: suggestion sets, asked questions, summary
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

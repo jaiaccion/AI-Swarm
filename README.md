@@ -28,13 +28,21 @@ human for approval. The platform is built so more use cases (e.g. data migration
 1. **+ Candidate** — one form: candidate name/email, job title, job description (paste or upload PDF/DOCX/TXT), resume (paste or upload).
 2. Open the interview. Tabs:
    - **Details** — edit candidate, job title, JD (or re-upload) at any time.
-   - **Screening** — AI fit score, skill gaps and a question plan.
+   - **Profile / ATS** — click *Analyze profile* (pick a model): base ATS score 0-100 with a breakdown (skills, experience,
+     seniority, education, keywords; total computed by code), matched/missing keywords, strengths, gaps, detected level
+     and a suggested starting difficulty. The score also shows in the Interviews list and feeds the live copilot and evaluation.
    - **Recording** — upload an interview recording (audio or video, up to ~60 min). It is transcribed, and an agent
      labels who is speaking (interviewer / candidate). You can correct any label.
-   - **Live Copilot** — record with the mic (or type) during the interview; get suggested follow-up questions.
+   - **Live Copilot** — for online interviews (Teams/Zoom/Meet): *1. Start mic* captures you, *2. Share call audio*
+     captures the candidate, so every line is attributed to the right speaker (or use *Single mic mode* and the AI labels
+     speakers; click a turn to flip it). After each candidate answer the copilot suggests 2-3 follow-up questions, each with
+     difficulty, competency, why, and an expected answer so a junior interviewer can judge replies. It adapts to the
+     candidate's level and the conversation so far; *Refresh suggestions* forces a new set. Questions asked and their
+     difficulty are recorded for the evaluation.
    - **Rubric** — competencies with weights and 1–5 level descriptions. Click *Suggest rubric* to generate one from the JD, then edit.
    - **Evaluation** — AI scores each competency 1–5 using **only the candidate's answers**, with quoted evidence and
-     timestamps. The overall score is calculated by code from the rubric weights. You can enter **your own scores** to
+     timestamps. Harder questions weigh more; the report has a per-question table (difficulty, answer quality) and the
+     level demonstrated vs the role. The overall score is calculated by code from the rubric weights. You can enter **your own scores** to
      see where you and the AI agree or disagree.
 3. **Approvals** — approve or reject the verdict. Nothing is final until a human approves.
 
@@ -48,8 +56,9 @@ human for approval. The platform is built so more use cases (e.g. data migration
 - **Integrations** — the MCP servers, their tools, and which agents may use them.
 - **Settings** — providers, token budgets, speech engine (local Whisper or Groq Whisper).
 
-**Choosing an AI model:** every AI action has a model dropdown — Groq, Gemini or Ollama (runs on your laptop, free).
-Groq and Gemini have token limits, so you choose per run.
+**Choosing an AI model:** every AI action has a model dropdown — Groq, Gemini, Claude (Anthropic), OpenAI or Ollama
+(runs on your laptop, free). Groq and Gemini have token limits, so you choose per run. Providers without a key are shown
+disabled ("add key in .env"). See *Models* below.
 
 ## 3. Getting started
 
@@ -57,6 +66,23 @@ Groq and Gemini have token limits, so you choose per run.
 - Docker Desktop
 - Ollama on your laptop with `llama3.2` (`ollama pull llama3.2`) — optional, for the free local model
 - Keys in `swarm-platform/.env` (copy `.env.example` to `.env` and fill in `GROQ_API_KEY`, `GEMINI_API_KEY`)
+
+### Models (providers and keys)
+Put keys in `swarm-platform/.env` (never commit it), then restart the backend (`docker compose up -d --build backend`):
+
+| Provider | `.env` keys | Default model |
+|---|---|---|
+| Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| Gemini | `GEMINI_API_KEY` | `gemini-3.5-flash` |
+| Claude (Anthropic) | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (e.g. `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`), `ANTHROPIC_DAILY_TOKEN_BUDGET` | `claude-sonnet-5-5` |
+| OpenAI | `OPENAI_API_KEY`, `OPENAI_MODEL` (e.g. `gpt-5`, `gpt-5-mini`), `OPENAI_DAILY_TOKEN_BUDGET` | `gpt-5` |
+| Ollama | none (local) | `llama3.2` |
+
+A value that starts with `REPLACE_WITH` counts as "not configured". Token use per provider is metered and capped by the
+daily budget (adjustable in Settings). For the live copilot, Groq Whisper (Settings → Speech engine) gives the lowest latency.
+
+**Live Copilot capture (Chrome/Edge):** click *Start mic*, then *Share call audio* and pick the Teams/Zoom/Meet tab (or the
+entire screen) with "Share tab/system audio" ticked. Browsers only offer audio when sharing a tab or the whole screen on Windows/ChromeOS.
 
 ### Start (Docker — recommended)
 ```powershell

@@ -41,7 +41,9 @@ async def health():
             "neo4j": "ok" if await graph.ping() else "down",
             "ollama": "ok" if await gateway.ollama_ok() else "down",
             "groq": "ok" if settings.groq_configured else "not_configured",
-            "gemini": "ok" if settings.gemini_configured else "not_configured", "speech": speech}
+            "gemini": "ok" if settings.gemini_configured else "not_configured",
+            "anthropic": "ok" if settings.anthropic_configured else "not_configured",
+            "openai": "ok" if settings.openai_configured else "not_configured", "speech": speech}
 
 
 @router.get("/settings")
@@ -69,7 +71,7 @@ async def put_settings(body: SettingsIn, user=Depends(current_user)):
             await s.merge(SettingKV(key="speech_engine", value={"value": body.speech_engine}))
         if body.budgets:
             cur = await gateway.get_budgets()
-            cur.update({k: v for k, v in body.budgets.items() if k in ("groq", "gemini") and v >= 0})
+            cur.update({k: v for k, v in body.budgets.items() if k in ("groq", "gemini", "anthropic", "openai") and v >= 0})
             await s.merge(SettingKV(key="budgets", value=cur))
     await audit.record(user["username"], "settings.updated", "settings", None,
                        {"speech_engine": body.speech_engine, "budgets": body.budgets})

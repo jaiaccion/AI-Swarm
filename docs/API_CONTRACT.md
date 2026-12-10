@@ -9,10 +9,10 @@ IDs are UUID strings. Timestamps ISO-8601 UTC.
 - `GET /auth/me` → user
 
 ## Health / settings
-- `GET /health` → `{status, postgres, neo4j, ollama, groq, gemini, speech}` each `"ok"|"down"|"not_configured"`
-- `GET /settings` → `{providers:[{id:"groq"|"gemini"|"ollama", model, configured:bool, daily_budget, used_today}], speech_engine:"local"|"groq"}`
-- `PUT /settings` `{speech_engine?, budgets?:{groq?:int,gemini?:int}}`
-- `GET /llm/models` → `[{provider, model, configured}]`
+- `GET /health` → `{status, postgres, neo4j, ollama, groq, gemini, anthropic, openai, speech}` each `"ok"|"down"|"not_configured"`
+- `GET /settings` → `{providers:[{id:"groq"|"gemini"|"ollama"|"anthropic"|"openai", model, configured:bool, daily_budget, used_today}], speech_engine:"local"|"groq"}`
+- `PUT /settings` `{speech_engine?, budgets?:{groq?:int,gemini?:int,anthropic?:int,openai?:int}}`
+- `GET /llm/models` → `[{provider, model, configured}]` (anthropic: claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5; openai: gpt-5, gpt-5-mini; `configured:false` until the key in `.env` is not a `REPLACE_WITH...` placeholder)
 
 ## Dashboard
 - `GET /dashboard` → `{agents, swarms, runs_total, runs_active, approvals_pending, recent_runs:[Run], token_usage:[{provider, tokens_today, budget}]}`
@@ -68,9 +68,9 @@ Interview: `{id, job_id, candidate_id, status:"scheduled"|"screened"|"live"|"com
 - `GET/POST /interview/interviews` `{job_id, candidate_id}`, `GET /interview/interviews/{id}` → `& {segments:[{id, speaker:"interviewer"|"candidate", text, ts}], suggestions:[{id,text,ts}]}`
 - `POST /interview/interviews/{id}/screen` `{provider, model}` → starts swarm `interview-screening`, returns Run
 - `POST /interview/interviews/{id}/segments` `{speaker, text}` (manual/typed transcript)
-- `POST /interview/interviews/{id}/suggest` `{provider, model}` → `{suggestions:[string], run_id}`
+- `POST /interview/interviews/{id}/suggest` `{provider, model}` → `{suggestions:[string], set:LiveSet, run_id:null}` (manual "Refresh suggestions"; see Live copilot v3)
 - `POST /interview/interviews/{id}/evaluate` `{provider, model}` → starts swarm `interview-evaluation` (ends at approval gate), returns Run
-- `WS /ws/interview/{id}/audio?token=` client sends binary audio chunks (webm/opus, ~4s); server sends `{type:"segment", data:{speaker,text,ts}}`, `{type:"suggestions", data:[string]}`, `{type:"error", data}`
+- `WS /ws/interview/{id}/audio?token=` see "Live copilot v3" below (the v1 protocol of unprefixed chunks still works).
 
 
 ## Interview pack additions (v2)
@@ -86,3 +86,21 @@ Interview objects now also carry `job` (with `rubric`, `rubric_effective`, `rubr
 - `PUT /interview/interviews/{id}/human-scores` `{scores:{competency: 1-5|null}, recommendation?, notes?}` (audited `interview.human_scores`).
 - `GET /interview/accuracy` -> `{interviews, avg_agreement_pct, avg_abs_diff, disagreements, recommendation_match_pct, items[]}`.
 - Evaluation output: `competencies[{name, weight, score 1-5, confidence, evidence[], evidence_refs[{quote,time}], reasoning}]`, `overall_score` (weighted, computed in code), `scale:"1-5"`, `coverage`, `not_assessed`, `rubric`, `job_fingerprint`. `comparison`: `{rows[{name,weight,ai,human,diff,disagree}], agreement_pct, avg_abs_diff, disagreements[], human_overall}`; disagree = |diff| >= 2, agreement = 100*(1-mean|diff|/4).
+
+
+## Live copilot v3, ATS and providers
+**Providers.** `anthropic` (Messages API) and `openai` (Chat Completions) join groq/gemini/ollama in the LLM gateway with the same metering, daily budgets (`ANTHROPIC_DAILY_TOKEN_BUDGET`, `OPENAI_DAILY_TOKEN_BUDGET`), 429/5xx retry and audit. Keys/models come from `.env` (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `OPENAI_API_KEY`, `OPENAI_MODEL`); a value starting with `REPLACE_WITH` means not configured.
+
+**Profile / ATS.** `POST /interview/interviews/{id}/ats` `{provider, model}` -> Run (swarm `interview-ats`, agent `ats_analyzer`); 400 when the candidate has no resume. Result is stored on the interview (`ats`, `ats_stale`) and also exposed in the list:
+`ats: {ats_score 0-100 (weighted total computed in code), breakdown:[{key,label,score,weight,note}] (skills_match 35, experience_relevance 25, seniority_fit 15, education_certifications 10, keyword_match 15; keyword score computed from the keyword lists), matched_keywords (verified against the resume text), missing_keywords, strengths, gaps, detected_level:"junior|mid|senior", suggested_start_difficulty:"easy|medium|hard", years_experience, summary, job_fingerprint, run_id, analyzed_at}`. `POST .../screen` (old screening swarm) remains but the UI no longer uses it.
+
+**Audio WebSocket** `WS /ws/interview/{id}/audio?token=`.
+- Client -> server binary: each frame is one standalone webm/opus chunk (~4 s). **Prefix byte `0x01` = interviewer stream (microphone), `0x02` = candidate stream (call audio from getDisplayMedia)**, followed by the audio bytes. Unprefixed frames (first byte not 1/2) = single-mic mode: the speaker is labelled by the `speaker_labeling` agent from context.
+- Client -> server text (JSON): `{type:"config", provider, model, auto?:bool, speaker?:"interviewer|candidate"|null}` (any time; `speaker` forces one speaker for unprefixed frames, legacy) and `{type:"refresh"}` (force a suggestion run).
+- Server -> client: `{type:"segment", data:{id, speaker, text, ts, merged, source}}` (a `merged:true` message carries the full text of the turn that was extended; upsert by `id`), `{type:"relabel", data:[{id, speaker}]}` (single-mic labelling result), `{type:"suggestions", data:[string], set:LiveSet, level}`, `{type:"status", data:{suggesting:bool, reason}}`, `{type:"error", data}`.
+- Server behaviour: chunks of each stream are transcribed in order (speech engine from Settings; Groq Whisper recommended), empty/very short/hallucinated ("Thank you.", repeated loops) chunks are dropped, consecutive same-speaker fragments (< 12 s apart, dual-stream) are merged into one segment. Suggestions run automatically when the candidate finished an answer (the interviewer stream starts, or 3.5 s without new candidate text) with >= 6 new candidate words, at most one run per 12 s and one at a time (`auto:false` disables).
+
+`LiveSet = {id, ts, reason:"manual|pause|interviewer_started", level, items:[{question, why, difficulty:"easy|medium|hard", competency, sample_answer}]}` (2-3 items; agent `live_followup`, replaces `question_generation`).
+Interview detail adds `copilot: {sets:[LiveSet] (last 25), asked:[{key, question, difficulty, competency, quality 1-5|null, note, from_suggestion, time}], summary (rolling summary of older turns), summary_upto, level}`. `asked` records every interviewer question with its difficulty (the suggestion's difficulty when the interviewer used a suggestion, otherwise LLM-classified) and the answer quality; the evaluator reads it (turns carry `difficulty`/`competency`).
+
+**Evaluation (additions).** Evaluator input turns are `{i, question, answer, time, difficulty?, competency?}`; it also sees the ATS (`detected_level`). Output adds: `question_breakdown:[{i, question, time, difficulty, difficulty_source:"live|model", competency, quality 1-5, note}]`, `difficulty_profile:{easy|medium|hard:{count, avg_quality}}`, `level_demonstrated`, `role_level` (from ATS), `level_vs_role:"below|meets|above"`. Competencies with matching questions carry `llm_score`, `question_weighted_score` (difficulty weights easy 1 / medium 2 / hard 3) and `questions`; `score` is their mean. `overall_score` remains the weighted mean computed in code. The report repeats `question_breakdown`, `level_demonstrated`, `role_level`, `level_vs_role`.

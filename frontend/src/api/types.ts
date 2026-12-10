@@ -1,6 +1,6 @@
 export type Json = any
 export interface User { username: string; roles: string[] }
-export interface Health { status: string; postgres: string; neo4j: string; ollama: string; groq: string; gemini: string; speech: string }
+export interface Health { status: string; postgres: string; neo4j: string; ollama: string; groq: string; gemini: string; anthropic: string; openai: string; speech: string }
 export interface ProviderSetting { id: string; model: string; configured: boolean; daily_budget: number; used_today: number }
 export interface Settings { providers: ProviderSetting[]; speech_engine: 'local' | 'groq' }
 export interface LlmModel { provider: string; model: string; configured: boolean }
@@ -49,6 +49,17 @@ export interface Job { id: string; title: string; description: string; skills: s
 export interface Candidate { id: string; name: string; email: string; resume_text: string; created_at: string }
 export interface Segment { id: string; speaker: 'interviewer' | 'candidate'; text: string; ts: string; source: string; start_sec: number | null; time: string }
 export interface Suggestion { id: string; text: string; ts: string }
+export type Difficulty = 'easy' | 'medium' | 'hard'
+export interface LiveItem { question: string; why: string; difficulty: Difficulty; competency: string; sample_answer: string }
+export interface LiveSet { id: string; ts: string; reason: string; level: string | null; items: LiveItem[] }
+export interface AskedQ { key: string; question: string; difficulty: Difficulty; competency: string; quality: number | null; note: string | null; from_suggestion?: boolean; time?: string }
+export interface Copilot { sets: LiveSet[]; asked: AskedQ[]; summary: string; level: string | null }
+export interface AtsRow { key: string; label: string; score: number; weight: number; note: string }
+export interface Ats {
+  ats_score: number; breakdown: AtsRow[]; matched_keywords: string[]; missing_keywords: string[]; strengths: string[]; gaps: string[]
+  detected_level: 'junior' | 'mid' | 'senior' | null; suggested_start_difficulty: Difficulty; summary: string; years_experience: number | null
+  job_fingerprint?: string; run_id?: string; analyzed_at?: string
+}
 export interface Recording { status: 'none' | 'uploaded' | 'converting' | 'transcribing' | 'labeling' | 'done' | 'failed'; stage?: string; percent?: number; filename?: string; size?: number; duration_sec?: number | null; segments?: number; error?: string | null; warnings?: string[] }
 export interface CompareRow { name: string; weight: number; ai: number | null; human: number | null; diff: number | null; disagree: boolean }
 export interface Comparison { rows: CompareRow[]; compared: number; avg_abs_diff: number | null; agreement_pct: number | null; disagreements: string[]; human_overall: number | null; recommendation: string | null }
@@ -58,6 +69,7 @@ export interface Interview {
   id: string; job_id: string; candidate_id: string
   status: 'scheduled' | 'screened' | 'live' | 'transcribed' | 'evaluating' | 'completed' | 'evaluated' | 'approved' | 'rejected'
   screening: Json; evaluation: Json; report: Json; run_ids: string[]; created_at: string
+  ats: Ats | null; ats_stale?: boolean; copilot?: Copilot
   job: Job | null; candidate: Candidate | null; evaluation_stale: boolean; screening_stale: boolean
   human_scores: HumanScores | null; recording: Recording | null; comparison: Comparison | null
   segments?: Segment[]; suggestions?: Suggestion[]; job_reused?: boolean; job_forked?: boolean

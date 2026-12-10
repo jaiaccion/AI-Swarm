@@ -70,7 +70,7 @@ export default function AgentStudio() {
               <div><label className="f">Role</label><input value={f.role} onChange={e => set('role', e.target.value)} /></div>
               <div><label className="f">Description</label><input value={f.description} onChange={e => set('description', e.target.value)} /></div>
               <div><label className="f">Default provider</label>
-                <select value={f.default_provider} onChange={e => set('default_provider', e.target.value)}>{(providers.length ? providers : ['groq', 'gemini', 'ollama']).map(p => <option key={p}>{p}</option>)}</select></div>
+                <select value={f.default_provider} onChange={e => set('default_provider', e.target.value)}>{(providers.length ? providers : ['groq', 'gemini', 'ollama', 'anthropic', 'openai']).map(p => <option key={p}>{p}</option>)}</select></div>
               <div><label className="f">Default model</label>
                 <select value={f.default_model} onChange={e => set('default_model', e.target.value)}><option value="">(provider default)</option>
                   {(models.data || []).filter(m => m.provider === f.default_provider).map(m => <option key={m.model}>{m.model}</option>)}</select></div>

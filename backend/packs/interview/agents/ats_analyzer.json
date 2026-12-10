@@ -1,0 +1,70 @@
+{
+  "key": "ats_analyzer",
+  "name": "ATS Analyzer",
+  "role": "Resume vs job ATS analysis",
+  "description": "Scores the resume against the JD and skills (skills, experience, seniority, education, keywords); the total is computed in code.",
+  "prompt_file": "prompts/ats_analyzer.md",
+  "tools": [
+    "candidates.get_interview"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "breakdown": {
+      "skills_match": {
+        "score": "0-100",
+        "note": ""
+      },
+      "experience_relevance": {
+        "score": "0-100",
+        "note": ""
+      },
+      "seniority_fit": {
+        "score": "0-100",
+        "note": ""
+      },
+      "education_certifications": {
+        "score": "0-100",
+        "note": ""
+      },
+      "keyword_match": {
+        "score": "0-100",
+        "note": ""
+      }
+    },
+    "matched_keywords": [
+      "keyword from JD found in resume"
+    ],
+    "missing_keywords": [
+      "JD keyword absent from resume"
+    ],
+    "strengths": [
+      "string"
+    ],
+    "gaps": [
+      "string"
+    ],
+    "detected_level": "junior|mid|senior",
+    "suggested_start_difficulty": "easy|medium|hard",
+    "years_experience": "number or null",
+    "summary": "2-3 sentences"
+  },
+  "config": {
+    "pre_tools": [
+      {
+        "tool": "candidates.get_interview",
+        "args": {
+          "interview_id": "$input.interview_id",
+          "compact": true
+        },
+        "as": "interview"
+      }
+    ],
+    "tool_chars": 9000,
+    "max_tokens": 1800,
+    "postprocess": "interview.compute_ats"
+  }
+}

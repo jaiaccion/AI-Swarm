@@ -1,0 +1,21 @@
+{
+  "key": "interview-ats",
+  "name": "Interview ATS Analysis",
+  "description": "Profile / ATS: one agent scores the resume against the job description and skills.",
+  "definition": {
+    "nodes": [
+      {
+        "id": "ats",
+        "type": "agent",
+        "label": "ATS Analyzer",
+        "position": {
+          "x": 0,
+          "y": 80
+        },
+        "config": {},
+        "agent_key": "ats_analyzer"
+      }
+    ],
+    "edges": []
+  }
+}

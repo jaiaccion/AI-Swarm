@@ -16,6 +16,12 @@ class Settings(BaseSettings):
 
     groq_api_key: str = ""
     gemini_api_key: str = ""
+    anthropic_api_key: str = ""
+    openai_api_key: str = ""
+    anthropic_model: str = "claude-sonnet-5-5"
+    openai_model: str = "gpt-5"
+    anthropic_daily_token_budget: int = 1000000
+    openai_daily_token_budget: int = 1000000
     admin_username: str = "admin"
     admin_password: str = "pass@123"
     jwt_secret: str = "dev-secret-change-me"
@@ -48,6 +54,14 @@ class Settings(BaseSettings):
     @property
     def gemini_configured(self) -> bool:
         return bool(self.gemini_api_key.strip()) and not self.gemini_api_key.startswith("REPLACE_WITH")
+
+    @property
+    def anthropic_configured(self) -> bool:
+        return bool(self.anthropic_api_key.strip()) and not self.anthropic_api_key.startswith("REPLACE_WITH")
+
+    @property
+    def openai_configured(self) -> bool:
+        return bool(self.openai_api_key.strip()) and not self.openai_api_key.startswith("REPLACE_WITH")
 
     @property
     def cors_list(self) -> list[str]:

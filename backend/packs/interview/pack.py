@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -18,8 +19,9 @@ from app.core.mcp import manager
 from app.core.runtime import executor
 from app.db.base import SessionLocal, new_id, utcnow
 from app.models import Run
+from packs.interview import live
 from packs.interview import recording as rec
-from packs.interview.mcp_servers._common import (clean_rubric, compare_scores, default_rubric, extract_document_text,
+from packs.interview.mcp_servers._common import (clean_rubric, compare_scores, compute_ats, default_rubric, extract_document_text,
                                                  extract_skills, finalize_report_output, rubric_fingerprint,
                                                  score_against_rubric, stamp)
 from packs.interview.models import Candidate, Interview, Job, Report, Suggestion, TranscriptSegment
@@ -36,6 +38,8 @@ MIGRATIONS = [
     "ALTER TABLE iv_segments ADD COLUMN IF NOT EXISTS source VARCHAR(20) DEFAULT 'live'",
     "ALTER TABLE iv_segments ADD COLUMN IF NOT EXISTS start_sec DOUBLE PRECISION",
     "ALTER TABLE iv_segments ADD COLUMN IF NOT EXISTS idx INTEGER DEFAULT 0",
+    "ALTER TABLE iv_interviews ADD COLUMN IF NOT EXISTS ats JSONB",
+    "ALTER TABLE iv_interviews ADD COLUMN IF NOT EXISTS copilot JSONB",
 ]
 MAX_DOC_BYTES = 10_000_000
 
@@ -68,7 +72,7 @@ async def _interview(s, i: Interview, detail=False) -> dict:
     d = {"id": i.id, "job_id": i.job_id, "candidate_id": i.candidate_id, "status": i.status,
          "screening": i.screening, "evaluation": i.evaluation, "report": rep.content if rep else None,
          "run_ids": i.run_ids or [], "human_scores": i.human_scores, "recording": i.recording,
-         "created_at": i.created_at.isoformat()}
+         "ats": i.ats, "created_at": i.created_at.isoformat()}
     j, c = await s.get(Job, i.job_id), await s.get(Candidate, i.candidate_id)
     d["job"], d["candidate"] = (_job(j) if j else None), (_cand(c) if c else None)
     fp = _fp(j) if j else None
@@ -76,6 +80,7 @@ async def _interview(s, i: Interview, detail=False) -> dict:
     d["evaluation_stale"] = bool(ev_fp and fp and ev_fp != fp)  # job/JD/rubric edited after this evaluation
     sc_fp = (i.screening or {}).get("job_fingerprint")
     d["screening_stale"] = bool(sc_fp and fp and sc_fp != fp)
+    d["ats_stale"] = bool((i.ats or {}).get("job_fingerprint") and fp and i.ats["job_fingerprint"] != fp)
     d["comparison"] = _comparison(i, j)
     if detail:
         segs = (await s.execute(select(TranscriptSegment).where(TranscriptSegment.interview_id == i.id)
@@ -84,7 +89,8 @@ async def _interview(s, i: Interview, detail=False) -> dict:
         t0 = (segs[0].ts - timedelta(seconds=segs[0].start_sec or 0)) if segs else None
         d["segments"] = [{"id": x.id, "speaker": x.speaker, "text": x.text, "ts": x.ts.isoformat(),
                           "source": x.source or "live", "start_sec": x.start_sec, "time": stamp(x.ts, t0)} for x in segs]
-        d["suggestions"] = [{"id": x.id, "text": x.text, "ts": x.ts.isoformat()} for x in sug]
+        d["suggestions"] = [{"id": x.id, "text": x.text, "ts": x.ts.isoformat()} for x in sug]  # legacy plain-text suggestions
+        d["copilot"] = i.copilot or {"sets": [], "asked": [], "summary": "", "level": None}
     return d
 
 
@@ -451,7 +457,19 @@ async def _start(iid: str, swarm: str, body: LLMIn, user) -> dict:
 
 @router.post("/interviews/{iid}/screen")
 async def screen(iid: str, body: LLMIn, user=Depends(current_user)):
+    """Legacy resume screening swarm (the UI now uses /ats)."""
     return await _start(iid, "interview-screening", body, user)
+
+
+@router.post("/interviews/{iid}/ats")
+async def analyze_profile(iid: str, body: LLMIn, user=Depends(current_user)):
+    """ATS profile analysis (resume vs JD + skills). Starts swarm `interview-ats`; result lands in interview.ats."""
+    async with SessionLocal() as s:
+        i = await _load(s, iid)
+        cand = await s.get(Candidate, i.candidate_id)
+    if not (cand.resume_text or "").strip():
+        raise HTTPException(400, "Add the candidate's resume (Details tab) before analysing the profile")
+    return await _start(iid, "interview-ats", body, user)
 
 
 class SegmentIn(BaseModel):
@@ -503,25 +521,36 @@ async def patch_segment(iid: str, sid: str, body: SegmentPatch, user=Depends(cur
     return {"id": seg.id, "speaker": seg.speaker, "text": seg.text}
 
 
-async def generate_suggestions(iid: str, provider: str, model: str | None, actor: str) -> tuple[list[str], str]:
-    run = await executor.start_run("interview-live", {"interview_id": iid}, provider, model, actor, wait=True)
-    if run["status"] != "completed":
-        raise HTTPException(502, f"Suggestion run {run['status']}: {run.get('error') or ''}")
-    texts = (run.get("output") or {}).get("questions", {}).get("suggestions", [])
-    async with SessionLocal() as s, s.begin():
-        for t in texts:
-            s.add(Suggestion(interview_id=iid, text=t))
-        i = await s.get(Interview, iid)
-        i.run_ids = [*(i.run_ids or []), run["id"]]
-    return texts, run["id"]
+_live_locks: dict[str, asyncio.Lock] = {}
+
+
+async def generate_live(iid: str, provider: str, model: str | None, actor: str, reason: str = "manual") -> dict:
+    """Run the live_followup agent on the interview so far and persist the new suggestion set + asked-question log."""
+    async with _live_locks.setdefault(iid, asyncio.Lock()):
+        out = await rec.run_pack_agent("live_followup", {"interview_id": iid}, {}, provider, model, actor)
+        if not out.get("suggestions"):
+            raise HTTPException(502, "The model returned no usable suggestions; try again or pick another model")
+        async with SessionLocal() as s, s.begin():
+            i = await _load(s, iid)
+            cp, new_set = live.apply_result(i.copilot, out, reason, utcnow().isoformat(), new_id())
+            i.copilot = cp
+    return {"set": new_set, "asked": cp["asked"], "level": cp.get("level")}
 
 
 @router.post("/interviews/{iid}/suggest")
 async def suggest(iid: str, body: LLMIn, user=Depends(current_user)):
+    """Manual 'Refresh suggestions': 2-3 adaptive follow-ups with difficulty, competency and expected answer."""
     async with SessionLocal() as s:
         await _load(s, iid)
-    texts, run_id = await generate_suggestions(iid, body.provider, body.model, user["username"])
-    return {"suggestions": texts, "run_id": run_id}
+    if not gateway.is_configured(body.provider):
+        raise HTTPException(400, f"Provider '{body.provider}' is not configured")
+    try:
+        res = await generate_live(iid, body.provider, body.model, user["username"], "manual")
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise http_error(exc)
+    return {"suggestions": [x["question"] for x in res["set"]["items"]], "set": res["set"], "run_id": None}
 
 
 def _resting_status(i: Interview) -> str:
@@ -631,8 +660,224 @@ def _default_provider() -> str:
     return "groq" if gateway.is_configured("groq") else "gemini" if gateway.is_configured("gemini") else "ollama"
 
 
+TAGS = {1: "interviewer", 2: "candidate"}  # binary frame prefix byte; unprefixed frames (webm/ogg/wav/mp4) are legacy
+CHUNK_SEC = 4
+MERGE_GAP_SEC = 12      # same-speaker fragments closer than this are merged into one turn (dual-stream)
+IDLE_SEC = 3.5          # no new candidate text for this long = the answer is over
+MIN_INTERVAL_SEC = 12   # minimum time between automatic LLM suggestion runs
+MIN_ANSWER_WORDS = 6
+
+
+class LiveSession:
+    """One audio websocket: transcribes chunks per speaker stream, merges turns, labels speakers (single-mic mode)
+    and auto-triggers the live_followup agent when the candidate finishes an answer."""
+
+    def __init__(self, ws: WebSocket, iid: str):
+        self.ws, self.iid = ws, iid
+        self.cfg = {"speaker": None, "provider": _default_provider(), "model": None, "mode": "auto", "auto": True}
+        self.queues: dict[str, asyncio.Queue] = {}
+        self.tasks: list[asyncio.Task] = []
+        self.inflight = 0
+        self.tail: dict | None = None       # last stored segment of this session {id, speaker, at}
+        self.last_text: dict[str, str] = {}
+        self.cand_words, self.last_cand = 0, 0.0
+        self.last_run, self.running = 0.0, False
+        self.unlabeled: list[str] = []
+        self.labeling, self.last_label = False, 0.0
+
+    async def send(self, msg: dict) -> None:
+        try:
+            await self.ws.send_json(msg)
+        except Exception:  # noqa: BLE001 - socket closed
+            pass
+
+    # ---- intake
+    def enqueue(self, key: str, data: bytes, recv) -> None:
+        if key not in self.queues:
+            self.queues[key] = asyncio.Queue(maxsize=8)
+            self.tasks.append(asyncio.create_task(self._worker(key)))
+        try:
+            self.queues[key].put_nowait((data, recv))
+            self.inflight += 1
+        except asyncio.QueueFull:
+            pass  # drop the chunk rather than build an unbounded backlog
+
+    async def _worker(self, key: str):
+        q = self.queues[key]
+        while True:
+            data, recv = await q.get()
+            try:
+                await self.handle_chunk(None if key == "auto" else key, data, recv)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("live chunk failed: %s", exc)
+                await self.send({"type": "error", "data": str(exc)[:300]})
+            finally:
+                self.inflight -= 1
+
+    async def handle_chunk(self, tag: str | None, data: bytes, recv) -> None:
+        if len(data) < 1200:  # too small to contain speech
+            return
+        res = await manager.call("speech.transcribe", {"audio_b64": base64.b64encode(data).decode()})
+        if isinstance(res, dict) and res.get("error"):
+            await self.send({"type": "error", "data": res["error"]})
+            return
+        text = " ".join(x["text"].strip() for x in (res or {}).get("segments", []) if x.get("text", "").strip())
+        who_key = tag or "auto"
+        if live.is_noise(text, self.last_text.get(who_key)):
+            return
+        self.last_text[who_key] = text
+        who = tag or self.cfg["speaker"] or ("interviewer" if text.rstrip().endswith("?") else "candidate")
+        await self.store(who, text, recv - timedelta(seconds=CHUNK_SEC), merge=bool(tag or self.cfg["speaker"]),
+                         labeled=bool(tag or self.cfg["speaker"]))
+
+    async def store(self, who: str, text: str, ts, merge: bool, labeled: bool) -> None:
+        merged = False
+        async with SessionLocal() as s, s.begin():
+            i = await _load(s, self.iid)
+            last = (await s.execute(select(TranscriptSegment).where(TranscriptSegment.interview_id == self.iid)
+                                    .order_by(TranscriptSegment.ts.desc(), TranscriptSegment.idx.desc()).limit(1))).scalar()
+            t = self.tail
+            if (merge and last and t and t["id"] == last.id and last.speaker == who and last.source == "live"
+                    and (ts - t["at"]).total_seconds() <= MERGE_GAP_SEC):
+                last.text = f"{last.text} {text}"
+                seg, merged = last, True
+            else:
+                seg = TranscriptSegment(interview_id=self.iid, speaker=who, text=text, ts=ts, source="live")
+                s.add(seg)
+                await s.flush()
+            if i.status in ("scheduled", "screened"):
+                i.status = "live"
+            seg_id, full, seg_ts = seg.id, seg.text, seg.ts.isoformat()
+        self.tail = {"id": seg_id, "speaker": who, "at": ts}
+        await self.send({"type": "segment", "data": {"id": seg_id, "speaker": who, "text": full, "ts": seg_ts,
+                                                      "merged": merged, "source": "live"}})
+        if who == "candidate":
+            self.last_cand, self.cand_words = time.monotonic(), self.cand_words + len(text.split())
+        if not labeled:
+            self.unlabeled.append(seg_id)
+        elif who == "interviewer":
+            await self.maybe_trigger("interviewer_started")
+
+    # ---- single-mic speaker labelling (reuses the speaker_labeling agent on the latest segments)
+    async def label_pending(self) -> None:
+        ids, self.unlabeled = self.unlabeled[-8:], []
+        self.unlabeled = []
+        self.labeling = True
+        try:
+            async with SessionLocal() as s:
+                rows = (await s.execute(select(TranscriptSegment).where(TranscriptSegment.interview_id == self.iid)
+                                        .order_by(TranscriptSegment.ts.desc(), TranscriptSegment.idx.desc()).limit(14))).scalars().all()
+            rows.reverse()
+            todo = [r for r in rows if r.id in ids]
+            if not todo:
+                return
+            prev = [{"speaker": r.speaker, "text": r.text[:200]} for r in rows if r.id not in ids][-4:]
+            async with SessionLocal() as s:
+                i = await s.get(Interview, self.iid)
+                job, cand = await s.get(Job, i.job_id), await s.get(Candidate, i.candidate_id)
+            out = await rec.run_pack_agent("speaker_labeling", {"job_title": job.title, "candidate_name": cand.name}, {
+                "segments": [{"i": k, "text": r.text[:400]} for k, r in enumerate(todo)], "previous": prev},
+                self.cfg["provider"], self.cfg["model"], "live-copilot")
+            labels = {int(x["i"]): x["speaker"] for x in out.get("labels", []) if isinstance(x, dict)
+                      and x.get("speaker") in ("interviewer", "candidate") and str(x.get("i", "")).lstrip("-").isdigit()}
+            changes = []
+            async with SessionLocal() as s, s.begin():
+                for k, r in enumerate(todo):
+                    row = await s.get(TranscriptSegment, r.id)
+                    if row and k in labels and row.speaker != labels[k]:
+                        row.speaker = labels[k]
+                        changes.append({"id": row.id, "speaker": labels[k]})
+            if changes:
+                await self.send({"type": "relabel", "data": changes})
+        except Exception as exc:  # noqa: BLE001
+            log.info("live labelling skipped: %s", str(exc)[:120])
+        finally:
+            self.labeling, self.last_label = False, time.monotonic()
+
+    # ---- automatic follow-up suggestions
+    async def maybe_trigger(self, reason: str, force: bool = False) -> None:
+        if self.running or not self.cfg["auto"] and not force:
+            return
+        now = time.monotonic()
+        if not force:
+            if self.cand_words < MIN_ANSWER_WORDS or now - self.last_run < MIN_INTERVAL_SEC:
+                return
+            if self.unlabeled or self.labeling:
+                return
+            if reason == "pause" and (now - self.last_cand < IDLE_SEC or self.inflight):
+                return
+        self.running = True
+        self.tasks.append(asyncio.create_task(self._suggest(reason)))
+
+    async def _suggest(self, reason: str) -> None:
+        await self.send({"type": "status", "data": {"suggesting": True, "reason": reason}})
+        try:
+            res = await generate_live(self.iid, self.cfg["provider"], self.cfg["model"], "live-copilot", reason)
+            self.cand_words = 0
+            await self.send({"type": "suggestions", "data": [x["question"] for x in res["set"]["items"]], "set": res["set"],
+                             "level": res.get("level")})
+        except Exception as exc:  # noqa: BLE001
+            detail = getattr(exc, "detail", str(exc))
+            await self.send({"type": "error", "data": f"Suggestions failed: {detail}"})
+        finally:
+            self.last_run, self.running = time.monotonic(), False
+            await self.send({"type": "status", "data": {"suggesting": False}})
+
+    async def ticker(self) -> None:
+        while True:
+            await asyncio.sleep(1)
+            try:
+                if self.unlabeled and not self.labeling and (len(self.unlabeled) >= 3 or time.monotonic() - self.last_label > 8):
+                    self.labeling = True
+                    self.tasks.append(asyncio.create_task(self.label_pending()))
+                await self.maybe_trigger("pause")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("live ticker: %s", exc)
+
+    def configure(self, msg: dict) -> None:
+        for k in ("speaker", "provider", "model", "mode", "auto"):
+            if k in msg:
+                self.cfg[k] = msg[k]
+        if self.cfg["speaker"] not in ("interviewer", "candidate"):
+            self.cfg["speaker"] = None
+
+    async def run(self) -> None:
+        self.tasks.append(asyncio.create_task(self.ticker()))
+        try:
+            while True:
+                msg = await self.ws.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                if msg.get("text"):
+                    try:
+                        m = json.loads(msg["text"])
+                    except ValueError:
+                        continue
+                    if isinstance(m, dict):
+                        if m.get("type") == "refresh":
+                            await self.maybe_trigger("manual", force=True)
+                        else:
+                            self.configure(m)
+                    continue
+                data = msg.get("bytes")
+                if not data:
+                    continue
+                tag = TAGS.get(data[0])
+                if tag:  # [1|2][audio bytes]
+                    data = data[1:]
+                self.enqueue(tag or "auto", data, utcnow())
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            for t in self.tasks:
+                t.cancel()
+
+
 @ws_router.websocket("/ws/interview/{iid}/audio")
 async def ws_audio(ws: WebSocket, iid: str, token: str | None = None):
+    """Audio in: binary frames. Prefix byte 0x01 = interviewer stream, 0x02 = candidate stream (dual-stream capture);
+    unprefixed frames = single-mic mode (speaker labelled from context). Text frames = JSON config
+    {provider, model, mode, auto, speaker?} or {type:"refresh"}."""
     if not ws_user(token):
         await ws.close(code=4401)
         return
@@ -641,56 +886,7 @@ async def ws_audio(ws: WebSocket, iid: str, token: str | None = None):
             await ws.close(code=4404)
             return
     await ws.accept()
-    cfg = {"speaker": None, "provider": _default_provider(), "model": None}
-    busy = {"suggest": False}
-
-    async def suggest_bg():
-        try:
-            texts, _ = await generate_suggestions(iid, cfg["provider"], cfg["model"], "live-copilot")
-            await ws.send_json({"type": "suggestions", "data": texts})
-        except Exception as exc:  # noqa: BLE001
-            detail = getattr(exc, "detail", str(exc))
-            try:
-                await ws.send_json({"type": "error", "data": f"Suggestions failed: {detail}"})
-            except Exception:  # noqa: BLE001 - socket already closed
-                pass
-        finally:
-            busy["suggest"] = False
-
-    try:
-        while True:
-            msg = await ws.receive()
-            if msg.get("type") == "websocket.disconnect":
-                break
-            if msg.get("text"):
-                try:
-                    cfg.update({k: v for k, v in json.loads(msg["text"]).items() if k in cfg})
-                except ValueError:
-                    pass
-                continue
-            data = msg.get("bytes")
-            if not data:
-                continue
-            try:
-                res = await manager.call("speech.transcribe", {"audio_b64": base64.b64encode(data).decode()})
-            except Exception as exc:  # noqa: BLE001
-                await ws.send_json({"type": "error", "data": str(exc)[:300]})
-                continue
-            if isinstance(res, dict) and res.get("error"):
-                await ws.send_json({"type": "error", "data": res["error"]})
-                continue
-            got_candidate = False
-            for seg in res.get("segments", []):
-                text = seg["text"]
-                speaker = cfg["speaker"] or ("interviewer" if text.rstrip().endswith("?") else "candidate")
-                saved = await add_segment(iid, speaker, text, "live")
-                await ws.send_json({"type": "segment", "data": {"speaker": speaker, "text": text, "ts": saved["ts"]}})
-                got_candidate = got_candidate or speaker == "candidate"
-            if got_candidate and not busy["suggest"]:
-                busy["suggest"] = True
-                asyncio.create_task(suggest_bg())
-    except (WebSocketDisconnect, RuntimeError):
-        pass
+    await LiveSession(ws, iid).run()
 
 
 # ---------------------------------------------------------------- run hooks
@@ -711,6 +907,23 @@ async def on_screening(event, run, outputs, extra):
             job = await s.get(Job, i.job_id)
             scr["job_fingerprint"] = _fp(job) if job else None
             i.screening = scr
+            if i.status == "scheduled":
+                i.status = "screened"
+
+
+async def on_ats(event, run, outputs, extra):
+    iid = _iid(run)
+    if event != "completed" or not iid:
+        return
+    ats = dict(outputs.get("ats") or {})
+    if ats.get("ats_score") is None:
+        return
+    async with SessionLocal() as s, s.begin():
+        i = await s.get(Interview, iid)
+        if i:
+            job = await s.get(Job, i.job_id)
+            ats.update(job_fingerprint=_fp(job) if job else None, run_id=run["id"], analyzed_at=utcnow().isoformat())
+            i.ats = ats
             if i.status == "scheduled":
                 i.status = "screened"
 
@@ -749,16 +962,24 @@ async def on_evaluation(event, run, outputs, extra):
         await graph.upsert("Interview", iid, f"Interview {iid[:8]}", {"status": status})
 
 
-HOOKS = {"interview-screening": on_screening, "interview-evaluation": on_evaluation}
+HOOKS = {"interview-screening": on_screening, "interview-ats": on_ats, "interview-evaluation": on_evaluation}
 
 
 # ---------------------------------------------------------------- post-processors
 def score_rubric(output: dict, ctx: dict) -> dict:
-    """Evaluator output -> rubric-scored (1-5), evidence verified against the candidate's own speech, overall in code."""
+    """Evaluator output -> rubric-scored (1-5), evidence verified against the candidate's own speech, question
+    difficulty weighting + per-question table, overall computed in code."""
     tool = ctx.get("tool") or {}
-    rubric = (((tool.get("interview") or {}).get("job") or {}).get("rubric")) or default_rubric()
+    iv = tool.get("interview") or {}
+    rubric = ((iv.get("job") or {}).get("rubric")) or default_rubric()
     segs = (tool.get("transcript") or {}).get("candidate_segments") or []
-    return score_against_rubric(output, rubric, segs)
+    turns = (tool.get("transcript") or {}).get("turns") or []
+    return score_against_rubric(output, rubric, segs, turns, ((iv.get("ats") or {}).get("detected_level")))
+
+
+def ats_post(output: dict, ctx: dict) -> dict:
+    resume = (((ctx.get("tool") or {}).get("interview") or {}).get("candidate") or {}).get("resume_text") or ""
+    return compute_ats(output, resume)
 
 
 def finalize_report(output: dict, ctx: dict) -> dict:
@@ -779,5 +1000,6 @@ def dedupe_questions(output: dict, ctx: dict) -> dict:
     return output
 
 
-POSTPROCESSORS = {"interview.score_rubric": score_rubric, "interview.finalize_report": finalize_report,
+POSTPROCESSORS = {"interview.compute_ats": ats_post, "interview.live_followup": live.live_followup_post,
+                  "interview.score_rubric": score_rubric, "interview.finalize_report": finalize_report,
                   "interview.ground_evidence": score_rubric, "interview.dedupe_questions": dedupe_questions}

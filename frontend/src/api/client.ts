@@ -103,7 +103,8 @@ export const api = {
   relabel: (id: string, b: { provider: string; model: string }) => post<T.Recording>(`/interview/interviews/${id}/recording/relabel`, b),
   screen: (id: string, b: { provider: string; model: string }) => post<T.Run>(`/interview/interviews/${id}/screen`, b),
   addSegment: (id: string, b: { speaker: string; text: string }) => post(`/interview/interviews/${id}/segments`, b),
-  suggest: (id: string, b: { provider: string; model: string }) => post<{ suggestions: string[]; run_id: string }>(`/interview/interviews/${id}/suggest`, b),
+  suggest: (id: string, b: { provider: string; model: string }) => post<{ suggestions: string[]; set: T.LiveSet; run_id: string | null }>(`/interview/interviews/${id}/suggest`, b),
+  ats: (id: string, b: { provider: string; model: string }) => post<T.Run>(`/interview/interviews/${id}/ats`, b),
   evaluate: (id: string, b: { provider: string; model: string }) => post<T.Run>(`/interview/interviews/${id}/evaluate`, b),
 }
 

@@ -1,0 +1,51 @@
+{
+  "key": "live_followup",
+  "name": "Live Follow-up",
+  "role": "Adaptive live interview copilot",
+  "description": "After each candidate answer: assesses the answer, adapts difficulty and proposes 2-3 follow-up questions with expected answers for the interviewer.",
+  "prompt_file": "prompts/live_followup.md",
+  "tools": [
+    "candidates.get_live_context"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "last_answer": {
+      "difficulty": "easy|medium|hard (difficulty of the interviewer's last question)",
+      "competency": "rubric competency",
+      "quality": "1-5",
+      "note": "one line"
+    },
+    "candidate_level": "junior|mid|senior",
+    "suggestions": [
+      {
+        "question": "",
+        "why": "",
+        "difficulty": "easy|medium|hard",
+        "competency": "rubric competency name",
+        "sample_answer": "3-5 bullet points or 2-3 sentences"
+      }
+    ],
+    "rolling_summary": "updated summary of the interview so far (only when turns_to_fold_into_summary is not empty)"
+  },
+  "config": {
+    "pre_tools": [
+      {
+        "tool": "candidates.get_live_context",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "live"
+      }
+    ],
+    "llm_exclude": [
+      "live.meta"
+    ],
+    "tool_chars": 10000,
+    "max_tokens": 1800,
+    "postprocess": "interview.live_followup"
+  }
+}

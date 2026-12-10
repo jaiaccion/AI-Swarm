@@ -1,7 +1,7 @@
 # Starting the Swarm Platform
 
 Prerequisites: Docker Desktop running, Ollama running on the laptop (`ollama list` shows `llama3.2`).
-Secrets live in `.env` (Groq + Gemini keys, admin login). Never commit it.
+Secrets live in `.env` (Groq, Gemini, Anthropic, OpenAI keys, admin login). Never commit it.
 
 ## Everyday start (PowerShell)
 ```powershell
@@ -33,6 +33,8 @@ Ollama = laptop's own on 11434. No laptop Ollama? `docker compose --profile olla
 Pick provider/model on every AI action in the UI. Configured: Groq `openai/gpt-oss-120b`,
 Gemini `gemini-3.5-flash`, Ollama `llama3.2`. Speech: Settings → local Whisper (free, slower) or Groq Whisper (fast).
 Groq free tier ≈ 8k tokens/min: long evaluations pause and retry automatically.
+
+Claude and OpenAI need keys in `.env`: `ANTHROPIC_API_KEY` (model `ANTHROPIC_MODEL`, e.g. claude-sonnet-5-5) and `OPENAI_API_KEY` (`OPENAI_MODEL`, e.g. gpt-5). Replace the `REPLACE_WITH_...` placeholder, then `docker compose up -d backend`. Until then they appear disabled ("add key in .env") in every model picker and in Settings.
 
 ## Corporate network note
 Your network re-signs HTTPS traffic to Google with a company root CA. It is exported to

@@ -12,8 +12,10 @@ from app.core import audit
 from app.db.base import SessionLocal, utcnow
 from app.models import LLMUsage, SettingKV
 
-PROVIDERS = ("groq", "gemini", "ollama")
+PROVIDERS = ("groq", "gemini", "ollama", "anthropic", "openai")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
@@ -51,15 +53,18 @@ def _http() -> httpx.AsyncClient:
 
 
 def default_model(provider: str) -> str:
-    return {"groq": settings.groq_model, "gemini": settings.gemini_model, "ollama": settings.ollama_model}[provider]
+    return {"groq": settings.groq_model, "gemini": settings.gemini_model, "ollama": settings.ollama_model,
+            "anthropic": settings.anthropic_model, "openai": settings.openai_model}[provider]
 
 
 def is_configured(provider: str) -> bool:
-    return {"groq": settings.groq_configured, "gemini": settings.gemini_configured, "ollama": True}.get(provider, False)
+    return {"groq": settings.groq_configured, "gemini": settings.gemini_configured, "ollama": True,
+            "anthropic": settings.anthropic_configured, "openai": settings.openai_configured}.get(provider, False)
 
 
 async def get_budgets() -> dict:
-    budgets = {"groq": settings.groq_daily_token_budget, "gemini": settings.gemini_daily_token_budget}
+    budgets = {"groq": settings.groq_daily_token_budget, "gemini": settings.gemini_daily_token_budget,
+               "anthropic": settings.anthropic_daily_token_budget, "openai": settings.openai_daily_token_budget}
     async with SessionLocal() as s:
         row = await s.get(SettingKV, "budgets")
         if row:
@@ -109,7 +114,9 @@ async def _post(url, *, headers=None, json=None, retries=4):
             last = LLMError(f"Provider error {r.status_code}")
             continue
         if r.status_code >= 400:
-            msg = r.text[:300].replace(settings.groq_api_key or "\0", "***").replace(settings.gemini_api_key or "\0", "***")
+            msg = r.text[:300]
+            for key in (settings.groq_api_key, settings.gemini_api_key, settings.anthropic_api_key, settings.openai_api_key):
+                msg = msg.replace(key or "\0", "***")
             raise LLMError(f"Provider error {r.status_code}: {msg}")
         return r.json()
     raise last or LLMError("Provider call failed")
@@ -140,6 +147,32 @@ async def _gemini(model, system, user, json_mode, temperature, max_tokens):
     return text, u.get("promptTokenCount", 0), u.get("candidatesTokenCount", 0)
 
 
+async def _anthropic(model, system, user, json_mode, temperature, max_tokens):
+    if json_mode:
+        system += "\n\nReturn only a single valid JSON object, with no markdown fences and no text outside it."
+    body = {"model": model, "max_tokens": max_tokens, "system": system, "messages": [{"role": "user", "content": user}]}
+    d = await _post(ANTHROPIC_URL, headers={"x-api-key": settings.anthropic_api_key, "anthropic-version": "2023-06-01"},
+                    json=body)
+    text = "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
+    u = d.get("usage", {})
+    return text, u.get("input_tokens", 0), u.get("output_tokens", 0)
+
+
+async def _openai(model, system, user, json_mode, temperature, max_tokens):
+    # gpt-5 / o-series: max_completion_tokens (reasoning tokens count against it) and fixed temperature
+    reasoning = model.startswith(("gpt-5", "o1", "o3", "o4"))
+    body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    if reasoning:
+        body["max_completion_tokens"] = max_tokens * 3
+    else:
+        body["max_tokens"], body["temperature"] = max_tokens, temperature
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    d = await _post(OPENAI_URL, headers={"Authorization": f"Bearer {settings.openai_api_key}"}, json=body)
+    u = d.get("usage", {})
+    return d["choices"][0]["message"].get("content") or "", u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+
+
 async def _ollama(model, system, user, json_mode, temperature, max_tokens):
     body = {"model": model, "stream": False, "options": {"temperature": temperature, "num_predict": max_tokens},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
@@ -149,7 +182,7 @@ async def _ollama(model, system, user, json_mode, temperature, max_tokens):
     return d.get("message", {}).get("content", ""), d.get("prompt_eval_count", 0), d.get("eval_count", 0)
 
 
-_ADAPTERS = {"groq": _groq, "gemini": _gemini, "ollama": _ollama}
+_ADAPTERS = {"groq": _groq, "gemini": _gemini, "ollama": _ollama, "anthropic": _anthropic, "openai": _openai}
 
 
 async def chat(provider: str, model: str | None, system: str, user: str, *, json_mode: bool = False,
@@ -188,6 +221,10 @@ async def list_models() -> list[dict]:
     out = [{"provider": "groq", "model": m, "configured": settings.groq_configured} for m in dict.fromkeys(names)]
     out += [{"provider": "gemini", "model": m, "configured": settings.gemini_configured}
             for m in dict.fromkeys([settings.gemini_model, "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"])]
+    out += [{"provider": "anthropic", "model": m, "configured": settings.anthropic_configured}
+            for m in dict.fromkeys([settings.anthropic_model, "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"])]
+    out += [{"provider": "openai", "model": m, "configured": settings.openai_configured}
+            for m in dict.fromkeys([settings.openai_model, "gpt-5", "gpt-5-mini"])]
     names = [settings.ollama_model]
     try:
         r = await _http().get(settings.ollama_base_url.rstrip("/") + "/api/tags", timeout=2)
