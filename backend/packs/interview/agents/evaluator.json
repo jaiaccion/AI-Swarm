@@ -1,0 +1,62 @@
+{
+  "key": "evaluator",
+  "name": "Evaluator",
+  "role": "Evidence-based evaluator",
+  "description": "Scores each competency with evidence quotes and confidence.",
+  "prompt_file": "prompts/evaluator.md",
+  "tools": [
+    "candidates.get_transcript",
+    "candidates.get_interview",
+    "knowledge.search"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "competencies": [
+      {
+        "name": "string",
+        "score": "0-10",
+        "confidence": "0-1",
+        "evidence": [
+          "string"
+        ],
+        "reasoning": "string"
+      }
+    ],
+    "overall_score": "number",
+    "recommendation": "strong_hire|hire|no_hire|strong_no_hire",
+    "summary": "string",
+    "strengths": [
+      "string"
+    ],
+    "gaps": [
+      "string"
+    ],
+    "not_assessed": [
+      "string"
+    ]
+  },
+  "config": {
+    "pre_tools": [
+      {
+        "tool": "candidates.get_transcript",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "transcript"
+      },
+      {
+        "tool": "candidates.get_interview",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "interview"
+      }
+    ],
+    "postprocess": "interview.ground_evidence",
+    "max_tokens": 2500
+  }
+}

@@ -1,0 +1,6 @@
+# Optional heavy deps: local Whisper speech-to-text and embedding based RAG.
+# Without them: speech falls back to Groq Whisper only, RAG falls back to keyword search.
+numpy>=1.26
+fastembed>=0.3
+faster-whisper>=1.0
+av>=12

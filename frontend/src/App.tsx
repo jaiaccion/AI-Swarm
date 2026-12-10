@@ -1,0 +1,41 @@
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { getToken } from './api/client'
+import Layout from './components/Layout'
+import Login from './pages/Login'
+import Dashboard from './pages/Dashboard'
+import AgentStudio from './pages/AgentStudio'
+import SwarmDesigner from './pages/SwarmDesigner'
+import Runs from './pages/Runs'
+import Interviews from './pages/Interviews'
+import InterviewDetail from './pages/InterviewDetail'
+import Approvals from './pages/Approvals'
+import Audit from './pages/Audit'
+import KnowledgeGraph from './pages/KnowledgeGraph'
+import Integrations from './pages/Integrations'
+import Settings from './pages/Settings'
+
+function Guard({ children }: { children: JSX.Element }) {
+  return getToken() ? children : <Navigate to="/login" replace />
+}
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route element={<Guard><Layout /></Guard>}>
+        <Route index element={<Dashboard />} />
+        <Route path="agents" element={<AgentStudio />} />
+        <Route path="swarms" element={<SwarmDesigner />} />
+        <Route path="runs" element={<Runs />} />
+        <Route path="runs/:id" element={<Runs />} />
+        <Route path="interviews" element={<Interviews />} />
+        <Route path="interviews/:id" element={<InterviewDetail />} />
+        <Route path="approvals" element={<Approvals />} />
+        <Route path="audit" element={<Audit />} />
+        <Route path="graph" element={<KnowledgeGraph />} />
+        <Route path="integrations" element={<Integrations />} />
+        <Route path="settings" element={<Settings />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  )
+}

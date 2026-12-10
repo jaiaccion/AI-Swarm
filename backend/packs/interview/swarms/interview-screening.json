@@ -1,0 +1,105 @@
+{
+  "key": "interview-screening",
+  "name": "Interview Screening",
+  "description": "Pre-interview: context, parallel resume screening and role analysis, then knowledge retrieval.",
+  "definition": {
+    "nodes": [
+      {
+        "id": "context",
+        "type": "agent",
+        "label": "Context",
+        "position": {
+          "x": 0,
+          "y": 120
+        },
+        "config": {},
+        "agent_key": "context"
+      },
+      {
+        "id": "fan",
+        "type": "parallel",
+        "label": "Fan-out",
+        "position": {
+          "x": 220,
+          "y": 120
+        },
+        "config": {}
+      },
+      {
+        "id": "screener",
+        "type": "agent",
+        "label": "Resume Screener",
+        "position": {
+          "x": 440,
+          "y": 40
+        },
+        "config": {},
+        "agent_key": "resume_screener"
+      },
+      {
+        "id": "role_analysis",
+        "type": "agent",
+        "label": "Role Analysis",
+        "position": {
+          "x": 440,
+          "y": 200
+        },
+        "config": {},
+        "agent_key": "role_analysis"
+      },
+      {
+        "id": "join",
+        "type": "join",
+        "label": "Join",
+        "position": {
+          "x": 660,
+          "y": 120
+        },
+        "config": {}
+      },
+      {
+        "id": "retrieval",
+        "type": "agent",
+        "label": "Retrieval",
+        "position": {
+          "x": 880,
+          "y": 120
+        },
+        "config": {},
+        "agent_key": "retrieval"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-context-fan",
+        "source": "context",
+        "target": "fan"
+      },
+      {
+        "id": "e-fan-screener",
+        "source": "fan",
+        "target": "screener"
+      },
+      {
+        "id": "e-fan-role_analysis",
+        "source": "fan",
+        "target": "role_analysis"
+      },
+      {
+        "id": "e-screener-join",
+        "source": "screener",
+        "target": "join"
+      },
+      {
+        "id": "e-role_analysis-join",
+        "source": "role_analysis",
+        "target": "join"
+      },
+      {
+        "id": "e-join-retrieval",
+        "source": "join",
+        "target": "retrieval"
+      }
+    ]
+  }
+}

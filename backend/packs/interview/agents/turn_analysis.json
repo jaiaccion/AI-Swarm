@@ -1,0 +1,47 @@
+{
+  "key": "turn_analysis",
+  "name": "Turn Analysis",
+  "role": "Live turn analyser",
+  "description": "Analyses the latest question/answer exchange of the live interview.",
+  "prompt_file": "prompts/turn_analysis.md",
+  "tools": [
+    "candidates.get_transcript",
+    "knowledge.search"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "topic": "string",
+    "question_level": "string",
+    "answer_quality": "string",
+    "covered": [
+      "string"
+    ],
+    "gaps": [
+      "string"
+    ]
+  },
+  "config": {
+    "pre_tools": [
+      {
+        "tool": "candidates.get_transcript",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "transcript"
+      },
+      {
+        "tool": "knowledge.search",
+        "as": "context",
+        "optional": true,
+        "args": {
+          "query": "{{tool.transcript.last_question}} {{tool.transcript.last_answer}}",
+          "job_id": "$input.job_id"
+        }
+      }
+    ]
+  }
+}

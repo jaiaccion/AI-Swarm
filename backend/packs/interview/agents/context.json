@@ -1,0 +1,39 @@
+{
+  "key": "context",
+  "name": "Context Agent",
+  "role": "Interview context builder",
+  "description": "Builds the interview context from the job description, candidate and role.",
+  "prompt_file": "prompts/context.md",
+  "tools": [
+    "candidates.get_interview"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "job_title": "string",
+    "candidate_name": "string",
+    "seniority": "string",
+    "summary": "string",
+    "key_facts": [
+      "string"
+    ],
+    "required_skills": [
+      "string"
+    ]
+  },
+  "config": {
+    "pre_tools": [
+      {
+        "tool": "candidates.get_interview",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "interview"
+      }
+    ],
+    "include_tools": true
+  }
+}

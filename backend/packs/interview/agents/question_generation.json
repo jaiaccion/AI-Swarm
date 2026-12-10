@@ -1,0 +1,45 @@
+{
+  "key": "question_generation",
+  "name": "Question Generation",
+  "role": "Live follow-up generator",
+  "description": "Suggests adaptive follow-up questions for the interviewer.",
+  "prompt_file": "prompts/question_generation.md",
+  "tools": [
+    "candidates.get_transcript",
+    "candidates.get_interview"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "questions": [
+      {
+        "text": "string",
+        "level": "string",
+        "competency": "string",
+        "reason": "string"
+      }
+    ]
+  },
+  "config": {
+    "pre_tools": [
+      {
+        "tool": "candidates.get_transcript",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "transcript"
+      },
+      {
+        "tool": "candidates.get_interview",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "interview"
+      }
+    ],
+    "postprocess": "interview.dedupe_questions"
+  }
+}

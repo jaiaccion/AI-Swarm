@@ -1,0 +1,93 @@
+{
+  "key": "interview-evaluation",
+  "name": "Interview Evaluation",
+  "description": "Post-interview: context, retrieval, evaluation, report, then human approval of the final verdict.",
+  "definition": {
+    "nodes": [
+      {
+        "id": "context",
+        "type": "agent",
+        "label": "Context",
+        "position": {
+          "x": 0,
+          "y": 80
+        },
+        "config": {},
+        "agent_key": "context"
+      },
+      {
+        "id": "retrieval",
+        "type": "agent",
+        "label": "Retrieval",
+        "position": {
+          "x": 220,
+          "y": 80
+        },
+        "config": {},
+        "agent_key": "retrieval"
+      },
+      {
+        "id": "evaluator",
+        "type": "agent",
+        "label": "Evaluator",
+        "position": {
+          "x": 440,
+          "y": 80
+        },
+        "config": {},
+        "agent_key": "evaluator"
+      },
+      {
+        "id": "reporter",
+        "type": "agent",
+        "label": "Reporter",
+        "position": {
+          "x": 660,
+          "y": 80
+        },
+        "config": {},
+        "agent_key": "reporter"
+      },
+      {
+        "id": "gate",
+        "type": "approval",
+        "label": "Final verdict approval",
+        "position": {
+          "x": 880,
+          "y": 80
+        },
+        "config": {
+          "policy": "final_verdict",
+          "title": "Final verdict: {{outputs.context.data.interview.candidate.name}} for {{outputs.context.data.interview.job.title}} - {{outputs.evaluator.recommendation}}",
+          "summary": "{{outputs.reporter.summary}}",
+          "payload": {
+            "report": "$outputs.reporter",
+            "evaluation": "$outputs.evaluator"
+          }
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-context-retrieval",
+        "source": "context",
+        "target": "retrieval"
+      },
+      {
+        "id": "e-retrieval-evaluator",
+        "source": "retrieval",
+        "target": "evaluator"
+      },
+      {
+        "id": "e-evaluator-reporter",
+        "source": "evaluator",
+        "target": "reporter"
+      },
+      {
+        "id": "e-reporter-gate",
+        "source": "reporter",
+        "target": "gate"
+      }
+    ]
+  }
+}

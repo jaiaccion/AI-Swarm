@@ -1,0 +1,43 @@
+{
+  "key": "resume_screener",
+  "name": "Resume/JD Screener",
+  "role": "Resume screening",
+  "description": "Scores candidate fit against the job description and plans interview questions.",
+  "prompt_file": "prompts/resume_screener.md",
+  "tools": [
+    "candidates.get_interview"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "fit_score": "integer 0-100",
+    "summary": "string",
+    "strengths": [
+      "string"
+    ],
+    "gaps": [
+      "string"
+    ],
+    "question_plan": [
+      {
+        "question": "string",
+        "competency": "string",
+        "why": "string"
+      }
+    ]
+  },
+  "config": {
+    "pre_tools": [
+      {
+        "tool": "candidates.get_interview",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "interview"
+      }
+    ]
+  }
+}

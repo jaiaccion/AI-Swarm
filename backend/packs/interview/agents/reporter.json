@@ -1,0 +1,53 @@
+{
+  "key": "reporter",
+  "name": "Reporter",
+  "role": "Report writer",
+  "description": "Writes the final interview report and hire recommendation, then saves it.",
+  "prompt_file": "prompts/reporter.md",
+  "tools": [
+    "reports.save_report"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "title": "string",
+    "summary": "string",
+    "recommendation": "string",
+    "overall_score": "number",
+    "competencies": [
+      {
+        "name": "string",
+        "score": "number",
+        "confidence": "number",
+        "evidence": [
+          "string"
+        ]
+      }
+    ],
+    "strengths": [
+      "string"
+    ],
+    "concerns": [
+      "string"
+    ],
+    "next_steps": [
+      "string"
+    ],
+    "markdown": "string"
+  },
+  "config": {
+    "post_tools": [
+      {
+        "tool": "reports.save_report",
+        "args": {
+          "interview_id": "$input.interview_id",
+          "report": "$output"
+        }
+      }
+    ],
+    "max_tokens": 2500
+  }
+}

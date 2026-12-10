@@ -1,0 +1,21 @@
+{
+  "key": "moderator",
+  "name": "Moderator",
+  "role": "Swarm coordinator",
+  "description": "Plans the work, routes between agents and summarises the outcome.",
+  "prompt_file": "prompts/moderator.md",
+  "tools": [],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "plan": [
+      "string"
+    ],
+    "summary": "string",
+    "next": "string"
+  },
+  "config": {}
+}

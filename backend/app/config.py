@@ -1,0 +1,59 @@
+"""Application settings. Loaded from environment and ../.env or .env (never logged or returned by the API)."""
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(str(BACKEND_DIR.parent / ".env"), str(BACKEND_DIR / ".env")),
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    groq_api_key: str = ""
+    gemini_api_key: str = ""
+    admin_username: str = "admin"
+    admin_password: str = "pass@123"
+    jwt_secret: str = "dev-secret-change-me"
+    jwt_expire_minutes: int = 720
+
+    database_url: str = "postgresql+asyncpg://swarm:swarm@localhost:5432/swarm"
+    neo4j_uri: str = "bolt://localhost:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: str = ""
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.2"
+    groq_model: str = "llama-3.3-70b-versatile"
+    gemini_model: str = "gemini-3.5-flash"
+    speech_engine: str = "local"
+    whisper_model: str = "base"
+    groq_daily_token_budget: int = 500000
+    gemini_daily_token_budget: int = 1000000
+
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    packs_dir: str = str(BACKEND_DIR / "packs")
+    rag_min_score: float = 0.35
+
+    @property
+    def groq_configured(self) -> bool:
+        return bool(self.groq_api_key.strip()) and not self.groq_api_key.startswith("REPLACE_WITH")
+
+    @property
+    def gemini_configured(self) -> bool:
+        return bool(self.gemini_api_key.strip()) and not self.gemini_api_key.startswith("REPLACE_WITH")
+
+    @property
+    def cors_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

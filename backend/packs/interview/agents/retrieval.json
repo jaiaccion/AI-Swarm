@@ -1,0 +1,43 @@
+{
+  "key": "retrieval",
+  "name": "Retrieval Agent",
+  "role": "RAG retrieval",
+  "description": "Retrieves relevant knowledge passages for the role via the knowledge MCP server.",
+  "prompt_file": "prompts/retrieval.md",
+  "tools": [
+    "knowledge.search"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "passages": [
+      {
+        "text": "string",
+        "score": "number"
+      }
+    ],
+    "count": "integer"
+  },
+  "config": {
+    "llm": false,
+    "pre_tools": [
+      {
+        "tool": "knowledge.search",
+        "as": "search",
+        "args": {
+          "query": "{{outputs.role_analysis.search_query}} {{outputs.context.data.interview.job.title}} {{outputs.context.data.interview.job.skills}}",
+          "role": "{{outputs.context.data.interview.job.title}}",
+          "job_id": "$input.job_id",
+          "k": 6
+        }
+      }
+    ],
+    "output": {
+      "passages": "$tool.search.passages",
+      "count": "$tool.search.count"
+    }
+  }
+}

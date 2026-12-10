@@ -1,0 +1,38 @@
+{
+  "key": "interview-live",
+  "name": "Interview Live Copilot",
+  "description": "Live: analyse the latest turn then suggest follow-up questions.",
+  "definition": {
+    "nodes": [
+      {
+        "id": "analysis",
+        "type": "agent",
+        "label": "Turn Analysis",
+        "position": {
+          "x": 0,
+          "y": 80
+        },
+        "config": {},
+        "agent_key": "turn_analysis"
+      },
+      {
+        "id": "questions",
+        "type": "agent",
+        "label": "Question Generation",
+        "position": {
+          "x": 240,
+          "y": 80
+        },
+        "config": {},
+        "agent_key": "question_generation"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-analysis-questions",
+        "source": "analysis",
+        "target": "questions"
+      }
+    ]
+  }
+}

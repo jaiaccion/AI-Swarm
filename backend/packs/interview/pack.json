@@ -1,0 +1,11 @@
+{
+  "name": "interview",
+  "title": "Interview Evaluator",
+  "module": "packs.interview.pack",
+  "mcp_servers": [
+    {"id": "speech", "name": "Speech", "description": "Speech-to-text (local faster-whisper or Groq Whisper)", "module": "packs.interview.mcp_servers.speech"},
+    {"id": "knowledge", "name": "Knowledge (RAG)", "description": "Search and index the knowledge base and uploaded documents", "module": "packs.interview.mcp_servers.knowledge"},
+    {"id": "candidates", "name": "Candidates", "description": "Read jobs, candidates, interviews and transcripts", "module": "packs.interview.mcp_servers.candidates"},
+    {"id": "reports", "name": "Reports", "description": "Save and read interview reports", "module": "packs.interview.mcp_servers.reports"}
+  ]
+}

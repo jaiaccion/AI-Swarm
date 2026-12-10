@@ -1,0 +1,41 @@
+{
+  "key": "role_analysis",
+  "name": "Role Analysis",
+  "role": "Competency rubric",
+  "description": "Derives the skills and competency rubric for the role.",
+  "prompt_file": "prompts/role_analysis.md",
+  "tools": [
+    "candidates.get_interview"
+  ],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "interview_id": "string"
+  },
+  "output_schema": {
+    "skills": [
+      "string"
+    ],
+    "competencies": [
+      {
+        "name": "string",
+        "weight": "number",
+        "indicators": [
+          "string"
+        ]
+      }
+    ],
+    "search_query": "string"
+  },
+  "config": {
+    "pre_tools": [
+      {
+        "tool": "candidates.get_interview",
+        "args": {
+          "interview_id": "$input.interview_id"
+        },
+        "as": "interview"
+      }
+    ]
+  }
+}

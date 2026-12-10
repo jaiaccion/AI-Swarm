@@ -1,0 +1,211 @@
+"""LLM gateway: provider adapters (Groq, Gemini, Ollama), token metering, daily budgets."""
+import asyncio
+import time
+from dataclasses import dataclass
+from datetime import timedelta
+
+import httpx
+from sqlalchemy import func, select
+
+from app.config import settings
+from app.core import audit
+from app.db.base import SessionLocal, utcnow
+from app.models import LLMUsage, SettingKV
+
+PROVIDERS = ("groq", "gemini", "ollama")
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+class LLMError(Exception):
+    status_code = 502
+
+
+class BudgetExceeded(LLMError):
+    status_code = 429
+
+
+class ProviderNotConfigured(LLMError):
+    status_code = 400
+
+
+@dataclass
+class LLMResult:
+    text: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    provider: str
+    model: str
+    latency_ms: int
+
+
+_client: httpx.AsyncClient | None = None
+
+
+def _http() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10))
+    return _client
+
+
+def default_model(provider: str) -> str:
+    return {"groq": settings.groq_model, "gemini": settings.gemini_model, "ollama": settings.ollama_model}[provider]
+
+
+def is_configured(provider: str) -> bool:
+    return {"groq": settings.groq_configured, "gemini": settings.gemini_configured, "ollama": True}.get(provider, False)
+
+
+async def get_budgets() -> dict:
+    budgets = {"groq": settings.groq_daily_token_budget, "gemini": settings.gemini_daily_token_budget}
+    async with SessionLocal() as s:
+        row = await s.get(SettingKV, "budgets")
+        if row:
+            budgets.update({k: int(v) for k, v in row.value.items() if k in budgets})
+    return budgets
+
+
+async def used_today(provider: str) -> int:
+    start = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    async with SessionLocal() as s:
+        q = select(func.coalesce(func.sum(LLMUsage.total_tokens), 0)).where(
+            LLMUsage.provider == provider, LLMUsage.ts >= start)
+        return int((await s.execute(q)).scalar() or 0)
+
+
+async def check_budget(provider: str) -> None:
+    if provider == "ollama":
+        return
+    budget = (await get_budgets()).get(provider, 0)
+    used = await used_today(provider)
+    if budget and used >= budget:
+        raise BudgetExceeded(f"Daily token budget for {provider} exceeded ({used} of {budget} tokens used). "
+                             "Raise it in Settings or choose another provider.")
+
+
+def _retry_wait(r, attempt: int) -> float:
+    import re
+    try:
+        return min(float(r.headers["retry-after"]) + 0.5, 30)
+    except (KeyError, ValueError):
+        pass
+    m = re.search(r"try again in ([\d.]+)s", r.text)
+    return min(float(m[1]) + 0.5, 30) if m else 2 * (attempt + 1)
+
+
+async def _post(url, *, headers=None, json=None, retries=4):
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            r = await _http().post(url, headers=headers, json=json)
+        except httpx.HTTPError as exc:
+            last = LLMError(f"Provider unreachable: {type(exc).__name__}")
+            await asyncio.sleep(1 + attempt)
+            continue
+        if r.status_code in (429, 500, 502, 503) and attempt < retries:
+            await asyncio.sleep(_retry_wait(r, attempt))
+            last = LLMError(f"Provider error {r.status_code}")
+            continue
+        if r.status_code >= 400:
+            msg = r.text[:300].replace(settings.groq_api_key or "\0", "***").replace(settings.gemini_api_key or "\0", "***")
+            raise LLMError(f"Provider error {r.status_code}: {msg}")
+        return r.json()
+    raise last or LLMError("Provider call failed")
+
+
+async def _groq(model, system, user, json_mode, temperature, max_tokens):
+    body = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    d = await _post(GROQ_URL, headers={"Authorization": f"Bearer {settings.groq_api_key}"}, json=body)
+    u = d.get("usage", {})
+    return d["choices"][0]["message"]["content"] or "", u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+
+
+async def _gemini(model, system, user, json_mode, temperature, max_tokens):
+    cfg = {"temperature": temperature, "maxOutputTokens": max_tokens}
+    if json_mode:
+        cfg["responseMimeType"] = "application/json"
+    body = {"systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": user}]}], "generationConfig": cfg}
+    d = await _post(GEMINI_URL.format(model=model), headers={"x-goog-api-key": settings.gemini_api_key}, json=body)
+    try:
+        text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
+    except (KeyError, IndexError):
+        raise LLMError("Gemini returned no content (possibly blocked)")
+    u = d.get("usageMetadata", {})
+    return text, u.get("promptTokenCount", 0), u.get("candidatesTokenCount", 0)
+
+
+async def _ollama(model, system, user, json_mode, temperature, max_tokens):
+    body = {"model": model, "stream": False, "options": {"temperature": temperature, "num_predict": max_tokens},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    if json_mode:
+        body["format"] = "json"
+    d = await _post(settings.ollama_base_url.rstrip("/") + "/api/chat", json=body, retries=0)
+    return d.get("message", {}).get("content", ""), d.get("prompt_eval_count", 0), d.get("eval_count", 0)
+
+
+_ADAPTERS = {"groq": _groq, "gemini": _gemini, "ollama": _ollama}
+
+
+async def chat(provider: str, model: str | None, system: str, user: str, *, json_mode: bool = False,
+               temperature: float = 0.1, max_tokens: int = 2000, run_id: str | None = None,
+               step_id: str | None = None, agent: str | None = None, actor: str = "system") -> LLMResult:
+    """One completion. Enforces configuration + daily budget, meters tokens, audits the call (no content)."""
+    if provider not in PROVIDERS:
+        raise LLMError(f"Unknown provider '{provider}'")
+    if not is_configured(provider):
+        raise ProviderNotConfigured(f"Provider '{provider}' is not configured (missing API key in .env)")
+    await check_budget(provider)
+    model = model or default_model(provider)
+    t0 = time.monotonic()
+    text, pt, ct = await _ADAPTERS[provider](model, system, user, json_mode, temperature, max_tokens)
+    if not pt and not ct:  # provider gave no usage: estimate
+        pt, ct = (len(system) + len(user)) // 4, len(text) // 4
+    res = LLMResult(text, pt, ct, pt + ct, provider, model, int((time.monotonic() - t0) * 1000))
+    async with SessionLocal() as s, s.begin():
+        s.add(LLMUsage(provider=provider, model=model, prompt_tokens=pt, completion_tokens=ct,
+                       total_tokens=pt + ct, run_id=run_id, step_id=step_id, agent_key=agent))
+    await audit.record(actor, "llm.call", "run" if run_id else "llm", run_id,
+                       {"provider": provider, "model": model, "tokens": pt + ct, "agent": agent})
+    return res
+
+
+async def list_models() -> list[dict]:
+    names = [settings.groq_model]
+    if settings.groq_configured:  # live list so the UI only offers models this key can use
+        try:
+            r = await _http().get("https://api.groq.com/openai/v1/models", timeout=5,
+                                  headers={"Authorization": f"Bearer {settings.groq_api_key}"})
+            names += [m["id"] for m in r.json().get("data", []) if not any(
+                x in m["id"] for x in ("whisper", "guard", "orpheus", "safeguard", "allam"))]
+        except Exception:  # noqa: BLE001
+            names += ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+    out = [{"provider": "groq", "model": m, "configured": settings.groq_configured} for m in dict.fromkeys(names)]
+    out += [{"provider": "gemini", "model": m, "configured": settings.gemini_configured}
+            for m in dict.fromkeys([settings.gemini_model, "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"])]
+    names = [settings.ollama_model]
+    try:
+        r = await _http().get(settings.ollama_base_url.rstrip("/") + "/api/tags", timeout=2)
+        names += [m["name"] for m in r.json().get("models", [])]
+    except Exception:  # noqa: BLE001
+        pass
+    out += [{"provider": "ollama", "model": m, "configured": True} for m in dict.fromkeys(names)]
+    return out
+
+
+async def ollama_ok() -> bool:
+    try:
+        r = await _http().get(settings.ollama_base_url.rstrip("/") + "/api/tags", timeout=2)
+        return r.status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def usage_summary() -> list[dict]:
+    budgets = await get_budgets()
+    return [{"provider": p, "tokens_today": await used_today(p), "budget": budgets.get(p, 0)} for p in PROVIDERS]
