@@ -1,0 +1,20 @@
+{
+  "key": "conversation_summarizer",
+  "name": "Conversation Summarizer",
+  "role": "Rolling interview summary",
+  "description": "Cheap background step of the live copilot: folds older interview turns into a short running summary so suggestions use fewer tokens.",
+  "prompt_file": "prompts/conversation_summarizer.md",
+  "tools": [],
+  "default_provider": "groq",
+  "default_model": "",
+  "input_schema": {
+    "summary": "previous running summary (may be empty)",
+    "turns": "older turns to fold in: [{i, speaker, text}]"
+  },
+  "output_schema": {
+    "summary": "updated summary, max 120 words"
+  },
+  "config": {
+    "max_tokens": 500
+  }
+}

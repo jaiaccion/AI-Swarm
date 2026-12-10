@@ -9,6 +9,8 @@ RUN pip install -r requirements.txt && if [ "$INSTALL_ML" = "1" ]; then pip inst
 COPY certs/ /usr/local/share/ca-certificates/extra/
 RUN update-ca-certificates
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+COPY alembic.ini ./
+COPY migrations ./migrations
 COPY app ./app
 COPY packs ./packs
 EXPOSE 8000

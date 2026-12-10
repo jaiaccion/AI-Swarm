@@ -2,12 +2,14 @@
 
 Pure functions (unit-tested) plus `build_live_context`, which reads the DB. Also used by the candidates MCP server.
 """
+import json
 import re
 from datetime import timedelta
 
 from packs.interview.mcp_servers._common import default_rubric, norm, stamp
 
 RECENT_TURNS = 6          # turns passed verbatim; older turns are folded into a rolling summary
+FOLD_BATCH = 16           # max older turns folded into the summary per summarizer call
 DIFFICULTIES = ("easy", "medium", "hard")
 LEVELS = ("junior", "mid", "senior")
 HALLUCINATIONS = {
@@ -91,7 +93,8 @@ def assemble_context(job: dict, cand_name: str, ats: dict | None, copilot: dict 
     n = len(turns)
     recent_from = max(0, n - RECENT_TURNS)
     upto = min(int(cp.get("summary_upto") or 0), recent_from)
-    fold = [{"i": t["i"], "speaker": t["speaker"], "text": _trim(t["text"], 350)} for t in turns[upto:recent_from]]
+    # older turns the background summarizer has not folded in yet (it runs after each suggestion set): passed trimmed
+    pending = [{"i": t["i"], "speaker": t["speaker"], "text": _trim(t["text"], 220)} for t in turns[upto:recent_from][-12:]]
     rubric = job.get("rubric") or default_rubric()
     ats_c = compact_ats(ats)
     level = (ats_c or {}).get("detected_level") or cp.get("level") or "unknown"
@@ -104,7 +107,7 @@ def assemble_context(job: dict, cand_name: str, ats: dict | None, copilot: dict 
         "ats": ats_c,
         "candidate_level": level,
         "summary_so_far": cp.get("summary") or "",
-        "turns_to_fold_into_summary": fold,
+        "older_turns_not_yet_summarized": pending,
         "recent_turns": [{"i": t["i"], "speaker": t["speaker"], "text": _trim(t["text"], 650)} for t in turns[recent_from:]],
         "questions_asked": [{k: a.get(k) for k in ("question", "difficulty", "competency", "quality", "note")}
                             for a in (cp.get("asked") or [])[-12:]],
@@ -114,6 +117,57 @@ def assemble_context(job: dict, cand_name: str, ats: dict | None, copilot: dict 
         "meta": {"turn_count": n, "fold_to": recent_from, "question_turn": qa["question_turn"] if qa else None,
                  "question_text": qa["question"] if qa else None, "question_time": qa["time"] if qa else None},
     }
+
+
+def fold_turns_view(turns: list[dict]) -> list[dict]:
+    return [{"i": t["i"], "speaker": t["speaker"], "text": _trim(t["text"], 350)} for t in turns]
+
+
+async def fold_incremental(copilot: dict | None, turns: list[dict], summarize, recent: int = RECENT_TURNS,
+                           batch: int = FOLD_BATCH) -> dict | None:
+    """Fold the next batch of OLD turns (those before the last `recent`) into the running summary.
+
+    Incremental: only turns after copilot['summary_upto'] are sent, together with the previous summary.
+    `summarize(prev_summary, turns) -> str` is the (cheap) LLM step. Returns {"summary", "summary_upto"} or None when
+    there is nothing to fold or the summarizer returned nothing (state unchanged)."""
+    cp = copilot or {}
+    upto = int(cp.get("summary_upto") or 0)
+    recent_from = max(0, len(turns) - recent)
+    if upto >= recent_from:
+        return None
+    chunk = turns[upto:min(recent_from, upto + batch)]
+    new = await summarize(cp.get("summary") or "", fold_turns_view(chunk))
+    new = (new or "").strip()
+    if not new:
+        return None
+    return {"summary": new[:1500], "summary_upto": chunk[-1]["i"] + 1}
+
+
+def compact_turns_for_eval(turns: list[dict], budget: int, reserve: int = 0, min_cap: int = 160) -> list[dict]:
+    """All Q&A turns for the evaluator, long answers trimmed (head + tail kept) so the JSON fits `budget` chars
+    (minus `reserve` for the summary). The full turns stay server-side for evidence verification."""
+    room = max(1000, budget - reserve)
+
+    def build(cap: int, qcap: int) -> list[dict]:
+        out = []
+        for t in turns:
+            a = " ".join((t.get("answer") or "").split())
+            if len(a) > cap:
+                head = int(cap * 0.65)
+                a = a[:head].rstrip() + " [...] " + a[-(cap - head):].lstrip()
+            d = {"i": t["i"], "time": t.get("time"), "question": _trim(t.get("question", ""), qcap), "answer": a}
+            for k in ("difficulty", "competency"):
+                if t.get(k):
+                    d[k] = t[k]
+            out.append(d)
+        return out
+
+    cap, qcap = 1500, 500
+    out = build(cap, qcap)
+    while len(json.dumps(out)) > room and (cap > min_cap or qcap > 120):
+        cap, qcap = max(min_cap, int(cap * 0.75)), max(120, int(qcap * 0.8))
+        out = build(cap, qcap)
+    return out
 
 
 def clean_suggestions(out: dict, asked: list[str]) -> list[dict]:
@@ -155,8 +209,6 @@ def live_followup_post(output: dict, ctx: dict) -> dict:
                           "quality": q, "note": str(la.get("note") or "")[:300]}
     lvl = str(output.get("candidate_level") or "").lower()
     out["candidate_level"] = lvl if lvl in LEVELS else None
-    rs = output.get("rolling_summary")
-    out["rolling_summary"] = str(rs).strip()[:1500] if isinstance(rs, str) and rs.strip() else None
     out["meta"] = live.get("meta") or {}
     return out
 
@@ -180,8 +232,6 @@ def apply_result(copilot: dict | None, out: dict, reason: str, now_iso: str, set
     cp["asked"] = asked[-60:]
     new_set = {"id": set_id, "ts": now_iso, "reason": reason, "level": out.get("candidate_level"), "items": out.get("suggestions") or []}
     cp["sets"] = [*(cp.get("sets") or []), new_set][-25:]
-    if out.get("rolling_summary"):
-        cp["summary"], cp["summary_upto"] = out["rolling_summary"], int(meta.get("fold_to") or 0)
     if out.get("candidate_level"):
         cp["level"] = out["candidate_level"]
     cp["updated_at"] = now_iso
@@ -198,18 +248,27 @@ def classify_asked_for_turns(turns: list[dict], asked: list[dict]) -> list[dict]
     return out
 
 
-async def build_live_context(iid: str) -> dict:
+async def load_live_state(iid: str):
+    """(interview, job, candidate, segs) for an interview; None when missing."""
     from sqlalchemy import select
     from app.db.base import SessionLocal
     from packs.interview.models import Candidate, Interview, Job, TranscriptSegment
     async with SessionLocal() as s:
         i = await s.get(Interview, iid)
         if not i:
-            return {"error": "interview not found"}
+            return None
         job, cand = await s.get(Job, i.job_id), await s.get(Candidate, i.candidate_id)
         rows = (await s.execute(select(TranscriptSegment).where(TranscriptSegment.interview_id == iid)
                                 .order_by(TranscriptSegment.ts, TranscriptSegment.idx))).scalars().all()
     t0 = (rows[0].ts - timedelta(seconds=rows[0].start_sec or 0)) if rows else None
     segs = [{"speaker": x.speaker, "text": x.text, "time": stamp(x.ts, t0)} for x in rows]
+    return i, job, cand, segs
+
+
+async def build_live_context(iid: str) -> dict:
+    st = await load_live_state(iid)
+    if not st:
+        return {"error": "interview not found"}
+    i, job, cand, segs = st
     jd = {"title": job.title, "description": job.description, "skills": job.skills or [], "rubric": job.rubric}
     return assemble_context(jd, cand.name, i.ats, i.copilot, segs)

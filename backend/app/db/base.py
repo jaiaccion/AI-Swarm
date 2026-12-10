@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, text
+from sqlalchemy import JSON
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
@@ -49,25 +49,3 @@ class Base(DeclarativeBase):
 async def get_session():
     async with SessionLocal() as session:
         yield session
-
-
-_AUDIT_DDL = [
-    """CREATE OR REPLACE FUNCTION audit_no_mutation() RETURNS trigger AS $$
-       BEGIN RAISE EXCEPTION 'audit_events is append-only'; END; $$ LANGUAGE plpgsql""",
-    "DROP TRIGGER IF EXISTS audit_events_immutable ON audit_events",
-    """CREATE TRIGGER audit_events_immutable BEFORE UPDATE OR DELETE ON audit_events
-       FOR EACH ROW EXECUTE FUNCTION audit_no_mutation()""",
-]
-
-
-async def init_db() -> None:
-    """Create all tables (core + packs must be imported first) and the audit immutability trigger."""
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(text("SELECT pg_advisory_xact_lock(7312)"))
-            for stmt in _AUDIT_DDL:
-                await conn.execute(text(stmt))
-    except Exception:  # noqa: BLE001 - trigger is defence in depth, hash chain is the primary control
-        pass

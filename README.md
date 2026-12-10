@@ -1,5 +1,7 @@
 # Swarm Platform
 
+[![CI](https://github.com/jaiaccion/AI-Swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/jaiaccion/AI-Swarm/actions/workflows/ci.yml)
+
 **A platform where a team of AI agents works together to automate a business process — with a human approving anything important.**
 
 The first business use case is the **Interview Evaluator**: it screens a candidate against a job description, helps the
@@ -36,7 +38,10 @@ human for approval. The platform is built so more use cases (e.g. data migration
    - **Live Copilot** — for online interviews (Teams/Zoom/Meet): *1. Start mic* captures you, *2. Share call audio*
      captures the candidate, so every line is attributed to the right speaker (or use *Single mic mode* and the AI labels
      speakers; click a turn to flip it). After each candidate answer the copilot suggests 2-3 follow-up questions, each with
-     difficulty, competency, why, and an expected answer so a junior interviewer can judge replies. It adapts to the
+     difficulty, competency, why, and an expected answer so a junior interviewer can judge replies. *Open compact view* opens a small
+     popup (`/interviews/:id/copilot`: capture buttons, latest suggestions, last turns, no sidebar) to keep next to Teams/Zoom. Capture runs
+     only in the window where you pressed start; the other window just observes (it polls every few seconds). Older turns are folded
+     into a rolling summary (see *Live copilot token saving* below), so long interviews stay cheap. It adapts to the
      candidate's level and the conversation so far; *Refresh suggestions* forces a new set. Questions asked and their
      difficulty are recorded for the evaluation.
    - **Rubric** — competencies with weights and 1–5 level descriptions. Click *Suggest rubric* to generate one from the JD, then edit.
@@ -126,6 +131,31 @@ and (optionally) MCP servers and API routes. It loads automatically on startup �
 
 Tech: Python 3.11, FastAPI, LangGraph, SQLAlchemy, Postgres, Neo4j, MCP SDK, faster-whisper / Groq Whisper, ffmpeg ·
 React 18, TypeScript, Vite, React Flow.
+
+### Database migrations (Alembic)
+Schema changes are Alembic revisions in `backend/migrations/versions` (one folder for the core **and** all packs; prefix the
+message with the pack, e.g. `interview: add x`). Pack model modules are imported in `migrations/env.py`, so their tables are
+part of autogenerate. The backend runs `alembic upgrade head` automatically at startup (guarded by a Postgres advisory lock, so
+concurrent starts are safe). A database that predates Alembic (tables but no `alembic_version`) is stamped at `0001_baseline`
+first, then upgraded; an empty database is built by the migrations.
+```powershell
+cd backend
+alembic revision --autogenerate -m "interview: add foo column"   # review the generated file!
+alembic upgrade head                                             # apply (also happens at startup)
+alembic check                                                    # models and DB in sync?
+```
+Locally the URL comes from `DATABASE_URL` in `.env`; in Docker: `docker compose exec backend alembic upgrade head`.
+
+### Live copilot token saving
+The live copilot sends the JD/rubric, the last 6 turns verbatim and a **rolling summary** of older turns. After each suggestion
+set a background step (`conversation_summarizer` agent, small output) folds only the newly-old turns into `copilot.summary`
+(`summary_upto` = index of the last folded turn); it never blocks suggestions. The evaluator gets all Q&A turns with long
+answers trimmed to fit `EVAL_CHAR_BUDGET` (default 16000 chars, env-configurable) plus the summary; evidence quotes are still
+verified server-side against the full, untrimmed candidate segments.
+
+### Continuous integration
+`.github/workflows/ci.yml` runs on push/PR to `main`: backend tests (Python 3.11, no ML deps, no DB/keys/network), frontend
+build (Node 20) and a Docker check (`docker compose config -q` with a dummy `.env` + image builds).
 
 ## 5. Good to know
 - **Corporate network:** if HTTPS is inspected by a company proxy, put its root certificate (`.crt`) in `backend/certs/` and rebuild.

@@ -21,7 +21,7 @@ from app.core.graph import graph
 from app.core.llm.gateway import LLMError
 from app.core.mcp import manager
 from app.core.runtime import executor
-from app.db import base
+from app.db import base, migrate
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("app")
@@ -54,8 +54,7 @@ async def _warm():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await base.init_db()
-    await packs.run_migrations()
+    await migrate.upgrade_to_head()
     await packs.seed_all()
     await executor.recover_after_restart()
     task = asyncio.create_task(_warm())

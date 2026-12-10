@@ -2,7 +2,7 @@
 
 A pack module may expose: router (APIRouter, mounted under /api), ws_router (websocket routes, mounted at / and /api),
 HOOKS {swarm_key: async fn(event, run, outputs, extra)}, POSTPROCESSORS {name: fn(output, ctx)},
-MIGRATIONS [idempotent SQL strings run at startup, e.g. ALTER TABLE ... ADD COLUMN IF NOT EXISTS].
+(schema changes are Alembic revisions in backend/migrations, see README).
 The manifest declares MCP servers; agents/*.json and swarms/*.json are seeded as published on first startup.
 """
 import hashlib
@@ -11,18 +11,17 @@ import json
 import logging
 from pathlib import Path
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from app.config import settings
 from app.core.mcp import ServerSpec, manager
-from app.db.base import SessionLocal, engine
+from app.db.base import SessionLocal
 from app.models import Agent, AgentVersion, SettingKV, Swarm, SwarmVersion
 
 log = logging.getLogger("packs")
 LOADED: list[dict] = []
 _hooks: dict[str, list] = {}
 _post: dict = {}
-_migrations: list[str] = []
 
 
 def discover() -> list[dict]:
@@ -47,7 +46,6 @@ def load_all(app) -> None:
         for swarm_key, fn in getattr(mod, "HOOKS", {}).items():
             _hooks.setdefault(swarm_key, []).append(fn)
         _post.update(getattr(mod, "POSTPROCESSORS", {}))
-        _migrations.extend(getattr(mod, "MIGRATIONS", []))
         for s in pack.get("mcp_servers", []):
             manager.register(ServerSpec(id=s["id"], name=s["name"], description=s.get("description", ""),
                                         module=s["module"], pack=pack["name"]))
@@ -90,16 +88,6 @@ async def _swarm_marker(s, sw: Swarm, field: str = "hash"):
 
 async def _mark_swarm(s, sw: Swarm, want: str) -> None:
     await s.merge(SettingKV(key=f"pack_swarm:{sw.key}", value={"hash": want, "fp": _swarm_fp(sw)}))
-
-
-async def run_migrations() -> None:
-    """Idempotent pack migrations (new columns on tables that create_all will not alter)."""
-    for stmt in _migrations:
-        try:
-            async with engine.begin() as conn:
-                await conn.execute(text(stmt))
-        except Exception:  # noqa: BLE001
-            log.exception("pack migration failed: %s", stmt[:80])
 
 
 async def seed_all() -> None:

@@ -13,14 +13,21 @@ import Audit from './pages/Audit'
 import KnowledgeGraph from './pages/KnowledgeGraph'
 import Integrations from './pages/Integrations'
 import Settings from './pages/Settings'
+import { useParams } from 'react-router-dom'
+import CopilotCompact from './pages/CopilotCompact'
 
 function Guard({ children }: { children: JSX.Element }) {
   return getToken() ? children : <Navigate to="/login" replace />
+}
+function CompactRoute() {
+  const { id = '' } = useParams()
+  return <CopilotCompact id={id} />
 }
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route path="interviews/:id/copilot" element={<Guard><CompactRoute /></Guard>} />
       <Route element={<Guard><Layout /></Guard>}>
         <Route index element={<Dashboard />} />
         <Route path="agents" element={<AgentStudio />} />

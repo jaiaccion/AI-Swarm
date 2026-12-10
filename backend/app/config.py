@@ -42,6 +42,7 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     packs_dir: str = str(BACKEND_DIR / "packs")
+    eval_char_budget: int = 16000  # max chars of Q&A turns sent to the evaluator (long answers trimmed)
     rag_min_score: float = 0.35
     data_dir: str = str(BACKEND_DIR / "data")  # uploaded recordings (temporary), created on demand
     max_recording_mb: int = 500

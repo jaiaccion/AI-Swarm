@@ -39,7 +39,7 @@
     ],
     "questions": [
       {
-        "i": "turn index from tool_results.transcript.turns",
+        "i": "turn index from tool_results.transcript.llm_turns",
         "difficulty": "easy|medium|hard (only if the turn has none)",
         "competency": "rubric name (only if the turn has none)",
         "quality": "1-5",
@@ -68,10 +68,11 @@
     "postprocess": "interview.score_rubric",
     "max_tokens": 3800,
     "llm_exclude": [
+      "transcript.turns",
       "transcript.transcript",
       "transcript.candidate_segments",
       "transcript.asked"
     ],
-    "tool_chars": 12000
+    "tool_chars": 6000
   }
 }

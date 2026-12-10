@@ -30,7 +30,7 @@ def test_context_folds_old_turns_and_clean_suggestions():
     job = {"title": "Dev", "description": "x", "skills": ["Python"], "rubric": None}
     ctx = live.assemble_context(job, "A", {"ats_score": 70, "detected_level": "mid"}, {"summary": "s", "summary_upto": 4}, segs)
     assert len(ctx["recent_turns"]) == live.RECENT_TURNS
-    assert [t["i"] for t in ctx["turns_to_fold_into_summary"]] == list(range(4, 14))
+    assert [t["i"] for t in ctx["older_turns_not_yet_summarized"]] == list(range(4, 14))
     assert ctx["candidate_level"] == "mid" and ctx["meta"]["question_turn"] == 18
     out = {"suggestions": [{"question": "Why Kafka?", "difficulty": "HARD", "sample_answer": ["a", "b"]},
                            {"question": "why kafka", "difficulty": "x"}, {"question": "Explain partitions", "difficulty": "x"}]}
@@ -43,11 +43,11 @@ def test_apply_result_records_difficulty_from_used_suggestion():
     out = {"suggestions": [{"question": "q", "why": "", "difficulty": "easy", "competency": "", "sample_answer": ""}],
            "last_answer": {"difficulty": "easy", "quality": 4, "note": "ok", "competency": "x"},
            "meta": {"question_text": "So how does Kafka guarantee ordering in a topic?", "question_time": "01:00", "fold_to": 3},
-           "rolling_summary": "sum"}
+           }
     new, st = live.apply_result(cp, out, "pause", "2026-01-01T00:00:00", "id1")
     a = new["asked"][0]
     assert a["difficulty"] == "hard" and a["from_suggestion"] and a["quality"] == 4
-    assert new["summary"] == "sum" and new["summary_upto"] == 3 and len(new["sets"]) == 2
+    assert len(new["sets"]) == 2
 
 
 def test_compute_ats_total_in_code_and_keyword_grounding():
@@ -74,3 +74,45 @@ def test_difficulty_weighted_evaluation_and_levels():
     assert c["question_weighted_score"] == 2.0 and c["score"] == 2.5   # (5*1 + 1*3) / 4 = 2 ; blended with 3
     assert r["overall_score"] == 2.5 and r["level_demonstrated"] == "junior" and r["level_vs_role"] == "below"
     assert len(r["question_breakdown"]) == 2 and r["difficulty_profile"]["hard"]["avg_quality"] == 1.0
+
+
+def _turns(n):
+    return [{"i": k, "speaker": "interviewer" if k % 2 == 0 else "candidate", "text": f"turn {k} " + "x" * 600, "time": "00:00"}
+            for k in range(n)]
+
+
+def test_fold_incremental_only_sends_new_old_turns_with_previous_summary():
+    import asyncio
+    calls = []
+
+    async def summarize(prev, turns):
+        calls.append((prev, [t["i"] for t in turns], max(len(t["text"]) for t in turns)))
+        return f"{prev}+{turns[-1]['i']}".lstrip("+")
+
+    turns = _turns(30)  # last 6 stay verbatim -> turns 0..23 are foldable
+    cp = {}
+    r1 = asyncio.run(live.fold_incremental(cp, turns, summarize))
+    assert r1["summary_upto"] == live.FOLD_BATCH and calls[0] == ("", list(range(live.FOLD_BATCH)), 350)
+    cp.update(r1)
+    r2 = asyncio.run(live.fold_incremental(cp, turns, summarize))
+    assert calls[1][0] == r1["summary"] and calls[1][1] == list(range(live.FOLD_BATCH, 24))  # only the new ones
+    assert r2["summary_upto"] == 24
+    cp.update(r2)
+    assert asyncio.run(live.fold_incremental(cp, turns, summarize)) is None  # nothing left to fold
+    assert asyncio.run(live.fold_incremental({}, _turns(5), summarize)) is None  # fewer than RECENT_TURNS
+    empty = asyncio.run(live.fold_incremental({}, turns, lambda p, t: _async(""))) 
+    assert empty is None  # failed/empty summary leaves state unchanged
+
+
+async def _async(v):
+    return v
+
+
+def test_compact_turns_for_eval_respects_budget_and_keeps_all_turns():
+    import json
+    qa = [{"i": k, "question": "Q" * 300, "answer": "A" * 4000, "time": "01:00", "difficulty": "hard"} for k in range(30)]
+    out = live.compact_turns_for_eval(qa, budget=16000)
+    assert len(out) == 30 and len(json.dumps(out)) <= 16000
+    assert all(t["difficulty"] == "hard" and "[...]" in t["answer"] for t in out)
+    short = live.compact_turns_for_eval([{"i": 0, "question": "q", "answer": "short answer", "time": "0"}], 16000)
+    assert short[0]["answer"] == "short answer"

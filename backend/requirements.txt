@@ -11,6 +11,7 @@ langgraph>=0.4
 neo4j>=5.20
 mcp>=1.2,<2
 pypdf>=4.2
+alembic>=1.13
 pytest>=8.0
 truststore>=0.10
 python-docx>=1.1

@@ -5,7 +5,8 @@ from mcp.server.fastmcp import FastMCP
 from sqlalchemy import select
 
 from app.db.base import SessionLocal
-from packs.interview.live import classify_asked_for_turns
+from app.config import settings
+from packs.interview.live import classify_asked_for_turns, compact_turns_for_eval
 from packs.interview.mcp_servers._common import default_rubric, pairs, stamp
 from packs.interview.models import Candidate, Interview, Job, Report, Suggestion, TranscriptSegment
 
@@ -73,7 +74,7 @@ async def get_transcript(interview_id: str) -> dict:
         iv = await s.get(Interview, interview_id)
         asked_log = ((iv.copilot or {}).get("asked") or []) if iv else []
     if not segs:
-        return {"transcript": "", "turns": [], "last_question": "", "last_answer": "", "asked": list(sug), "segments": 0,
+        return {"transcript": "", "turns": [], "llm_turns": [], "conversation_summary": "", "last_question": "", "last_answer": "", "asked": list(sug), "segments": 0,
                 "candidate_segments": []}
     segs = sorted(segs, key=lambda x: (x.ts, x.idx or 0))
     t0 = segs[0].ts - timedelta(seconds=segs[0].start_sec or 0)  # recordings: time 00:00 = start of the recording
@@ -81,9 +82,11 @@ async def get_transcript(interview_id: str) -> dict:
     cand = [{"time": stamp(x.ts, t0), "text": x.text} for x in segs if x.speaker == "candidate"]
     turns = [{"i": k, "question": q, "answer": a, "time": t} for k, (q, a, t) in enumerate(pairs(text))]
     turns = classify_asked_for_turns(turns, asked_log)  # adds difficulty/competency recorded during the live interview
+    summary = str((iv.copilot or {}).get("summary") or "")[:1500] if iv else ""
+    llm_turns = compact_turns_for_eval(turns, settings.eval_char_budget, reserve=len(summary))  # size-capped copy for the LLM
     last = turns[-1] if turns else {"question": "", "answer": ""}
     asked = [t["question"] for t in turns] + list(sug)
-    return {"transcript": text, "turns": turns, "last_question": last["question"], "last_answer": last["answer"],
+    return {"transcript": text, "turns": turns, "llm_turns": llm_turns, "conversation_summary": summary, "last_question": last["question"], "last_answer": last["answer"],
             "asked": asked, "segments": len(segs),
             "candidate_segments": cand}
 

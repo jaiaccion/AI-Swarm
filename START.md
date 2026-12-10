@@ -22,6 +22,8 @@ Open http://localhost:8080 → login `admin` / `pass@123`. API docs: http://loca
 | Restart backend after editing `.env` | `docker compose up -d backend` |
 | Wipe ALL data (DB, graph, caches) | `docker compose down -v` |
 | Neo4j browser | http://localhost:7474 (neo4j / value of NEO4J_PASSWORD) |
+| Apply DB migrations manually (also automatic at start) | `docker compose exec backend alembic upgrade head` |
+| New migration after changing models | `cd backend; alembic revision --autogenerate -m "interview: ..."` (needs the venv + Postgres up) |
 | Smoke tests | `docker compose exec backend python -m pytest -q tests` |
 
 ## Ports (change in `.env`)
@@ -40,6 +42,10 @@ Claude and OpenAI need keys in `.env`: `ANTHROPIC_API_KEY` (model `ANTHROPIC_MOD
 Your network re-signs HTTPS traffic to Google with a company root CA. It is exported to
 `backend/certs/corporate-root-ca.crt` (gitignored) and trusted inside the backend image. If you change networks/laptops,
 replace that file and rebuild the backend.
+
+## Database migrations
+The backend applies Alembic migrations on every start (existing databases are stamped automatically on the first start after
+upgrading; nothing is recreated or deleted). See README, *Database migrations*.
 
 ## Dev mode without Docker (optional)
 ```powershell

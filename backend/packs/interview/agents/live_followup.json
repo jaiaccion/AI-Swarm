@@ -28,8 +28,7 @@
         "competency": "rubric competency name",
         "sample_answer": "3-5 bullet points or 2-3 sentences"
       }
-    ],
-    "rolling_summary": "updated summary of the interview so far (only when turns_to_fold_into_summary is not empty)"
+    ]
   },
   "config": {
     "pre_tools": [

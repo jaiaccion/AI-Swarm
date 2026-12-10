@@ -97,5 +97,5 @@ def shrink(obj, limit: int = 3000):
     if isinstance(obj, dict):
         return {k: shrink(v, limit) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [shrink(v, limit) for v in obj[:100]]
+        return [shrink(v, limit) for v in obj[:300]]
     return obj

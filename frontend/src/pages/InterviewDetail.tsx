@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
-import { api, openWs } from '../api/client'
+import { api } from '../api/client'
+import { useLiveCapture } from '../components/useLiveCapture'
 import CandidateForm from '../components/CandidateForm'
 import type { Interview, RubricItem } from '../api/types'
 import { Badge, Empty, ErrorBox, Json, Loading, ModelPicker, PageHead, num, useModelChoice } from '../components/ui'
@@ -15,7 +16,7 @@ function RunTokens({ id }: { id?: string }) {
 }
 
 const DIFF_CLS: Record<string, string> = { easy: 'completed', medium: 'pending', hard: 'failed' }
-const DiffBadge = ({ d }: { d?: string | null }) => (d ? <span className={`badge ${DIFF_CLS[d] ?? ''}`}>{d}</span> : null)
+export const DiffBadge = ({ d }: { d?: string | null }) => (d ? <span className={`badge ${DIFF_CLS[d] ?? ''}`}>{d}</span> : null)
 const chip = (bg: string, fg: string): React.CSSProperties => ({ display: 'inline-block', margin: '0 6px 6px 0', padding: '3px 9px', borderRadius: 14, background: bg, color: fg, fontSize: 12.5 })
 
 function AtsTab({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useModelChoice> }) {
@@ -69,24 +70,15 @@ function AtsTab({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useMo
 }
 
 type Speaker = 'interviewer' | 'candidate'
-type StreamKind = 'mic' | 'call' | 'single'
-const TAG: Record<string, number> = { mic: 1, call: 2 } // server: 1 = interviewer stream, 2 = candidate stream
 
-function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useModelChoice> }) {
+export function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useModelChoice> }) {
   const qc = useQueryClient()
   const [speaker, setSpeaker] = useState<Speaker>('candidate')
   const [text, setText] = useState('')
-  const [on, setOn] = useState<Record<StreamKind, boolean>>({ mic: false, call: false, single: false })
-  const [wsErr, setWsErr] = useState('')
-  const [thinking, setThinking] = useState(false)
   const [auto, setAuto] = useState(true)
-  const sock = useRef<WebSocket | null>(null)
-  const streams = useRef<Partial<Record<StreamKind, () => void>>>({})
+  const { on, wsErr, thinking, elsewhere, startMic, shareCall, stopKind } = useLiveCapture(iv.id, { provider: choice.provider, model: choice.model, auto })
   const chat = useRef<HTMLDivElement>(null)
-  const lastRefresh = useRef(0)
-  const cfg = useRef({ provider: choice.provider, model: choice.model, auto })
-  cfg.current = { provider: choice.provider, model: choice.model, auto }
-  const refresh = () => { const n = Date.now(); if (n - lastRefresh.current > 500) { lastRefresh.current = n; qc.invalidateQueries({ queryKey: ['interview', iv.id] }) } }
+  const refresh = () => qc.invalidateQueries({ queryKey: ['interview', iv.id] })
   const segs = iv.segments || []
   const cp = iv.copilot
   const sets = cp?.sets ?? []
@@ -106,87 +98,22 @@ function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useMode
     if (t && t.speaker === s.speaker) { t.ids.push(s.id); t.text += ' ' + s.text } else turns.push({ ids: [s.id], speaker: s.speaker, text: s.text, time: s.time })
   }
   useEffect(() => { chat.current?.scrollTo({ top: chat.current.scrollHeight }) }, [segs.length, segs[segs.length - 1]?.text])
-  useEffect(() => { if (sock.current?.readyState === WebSocket.OPEN) sock.current.send(JSON.stringify({ type: 'config', provider: choice.provider, model: choice.model, auto })) }, [choice.provider, choice.model, auto]) // eslint-disable-line
-
-  const ensureSocket = async (): Promise<WebSocket> => {
-    if (sock.current && sock.current.readyState === WebSocket.OPEN) return sock.current
-    const ws = openWs(`/ws/interview/${iv.id}/audio`)
-    ws.onmessage = ev => {
-      try {
-        const m = JSON.parse(ev.data)
-        if (m.type === 'error') setWsErr(typeof m.data === 'string' ? m.data : JSON.stringify(m.data))
-        else if (m.type === 'status') setThinking(!!m.data?.suggesting)
-        else refresh()
-      } catch { /* ignore */ }
-    }
-    ws.onerror = () => setWsErr('Audio connection error - use the typed transcript instead.')
-    ws.onclose = () => { Object.values(streams.current).forEach(f => f?.()); streams.current = {}; setOn({ mic: false, call: false, single: false }); setThinking(false) }
-    await new Promise<void>((res, rej) => { ws.onopen = () => res(); setTimeout(() => rej(new Error('Audio socket timeout')), 5000) })
-    ws.send(JSON.stringify({ type: 'config', ...cfg.current }))
-    sock.current = ws
-    return ws
-  }
-
-  const stopKind = (k: StreamKind) => {
-    streams.current[k]?.(); delete streams.current[k]
-    setOn(o => ({ ...o, [k]: false }))
-    if (!Object.keys(streams.current).length) { sock.current?.close(); sock.current = null }
-  }
-  useEffect(() => () => { Object.values(streams.current).forEach(f => f?.()); sock.current?.close() }, [])
-
-  const runStream = (kind: StreamKind, stream: MediaStream, ws: WebSocket) => {
-    const AC = window.AudioContext || (window as any).webkitAudioContext
-    const ctx: AudioContext = new AC()
-    const an = ctx.createAnalyser(); an.fftSize = 1024
-    ctx.createMediaStreamSource(stream).connect(an)
-    const buf = new Uint8Array(an.fftSize); let peak = 0
-    const meter = setInterval(() => { an.getByteTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v - 128) / 128) }, 120)
-    let stopped = false; let timer: any; let rec: MediaRecorder | null = null
-    const cycle = () => { // restart every ~4s so each chunk is a standalone decodable webm; silent chunks are not sent
-      if (stopped || !stream.active || ws.readyState !== WebSocket.OPEN) return
-      peak = 0
-      const r = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' }); rec = r
-      r.ondataavailable = e => { if (e.data.size > 0 && peak > 0.015 && ws.readyState === WebSocket.OPEN) ws.send(TAG[kind] ? new Blob([new Uint8Array([TAG[kind]]), e.data]) : e.data) }
-      r.onstop = () => cycle()
-      r.start(); timer = setTimeout(() => r.state !== 'inactive' && r.stop(), 4000)
-    }
-    cycle()
-    streams.current[kind] = () => { stopped = true; clearTimeout(timer); clearInterval(meter); if (rec && rec.state !== 'inactive') rec.stop(); stream.getTracks().forEach(t => t.stop()); ctx.close().catch(() => {}) }
-    stream.getAudioTracks()[0]?.addEventListener('ended', () => stopKind(kind))
-    setOn(o => ({ ...o, [kind]: true }))
-  }
-
-  const startMic = async (kind: 'mic' | 'single') => {
-    setWsErr('')
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-      runStream(kind, stream, await ensureSocket())
-    } catch (e) { setWsErr((e as Error).message || 'Microphone unavailable - use the typed transcript.') }
-  }
-  const shareCall = async () => {
-    setWsErr('')
-    try {
-      const disp = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true })
-      const audio = disp.getAudioTracks()
-      disp.getVideoTracks().forEach(t => t.stop())
-      if (!audio.length) { setWsErr('No audio was shared. Share the Teams/Zoom/Meet tab or the entire screen and tick "Share tab audio" / "Share system audio".'); return }
-      runStream('call', new MediaStream(audio), await ensureSocket())
-    } catch (e) { setWsErr((e as Error).name === 'NotAllowedError' ? 'Sharing was cancelled or blocked.' : (e as Error).message) }
-  }
 
   const stat = (v: boolean, label: string) => <span className={'badge ' + (v ? 'completed' : 'skipped')}>{v ? label : 'off'}</span>
   const dual = on.mic || on.call
   return (
     <div className="grid g2">
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>Capture</h3>
+        <div className="row"><h3 style={{ margin: 0 }}>Capture</h3><span className="spacer" />
+          <button className="btn small" title="Small window to keep next to Teams/Zoom" onClick={() => window.open(`/interviews/${iv.id}/copilot`, `swarm-copilot-${iv.id}`, 'popup=yes,width=440,height=900')}>Open compact view</button></div>
+        {elsewhere && <div className="warn-box" style={{ marginTop: 8 }}>Audio is being captured in another window (e.g. the compact view). This window only observes.</div>}
         <div className="grid" style={{ gap: 8 }}>
           <div className="row"><b>1. Your microphone</b> (interviewer)<span className="spacer" />{stat(on.mic, 'listening')}
-            <button className={'btn ' + (on.mic ? 'danger' : 'primary')} disabled={on.single} onClick={() => (on.mic ? stopKind('mic') : startMic('mic'))}>{on.mic ? 'Stop mic' : 'Start mic'}</button></div>
+            <button className={'btn ' + (on.mic ? 'danger' : 'primary')} disabled={on.single || elsewhere} onClick={() => (on.mic ? stopKind('mic') : startMic('mic'))}>{on.mic ? 'Stop mic' : 'Start mic'}</button></div>
           <div className="row"><b>2. Call audio</b> (candidate)<span className="spacer" />{stat(on.call, 'receiving')}
-            <button className={'btn ' + (on.call ? 'danger' : 'primary')} disabled={on.single} onClick={() => (on.call ? stopKind('call') : shareCall())}>{on.call ? 'Stop sharing' : 'Share call audio'}</button></div>
+            <button className={'btn ' + (on.call ? 'danger' : 'primary')} disabled={on.single || elsewhere} onClick={() => (on.call ? stopKind('call') : shareCall())}>{on.call ? 'Stop sharing' : 'Share call audio'}</button></div>
           <div className="row"><span className="muted">Only one microphone?</span><span className="spacer" />{stat(on.single, 'listening')}
-            <button className={'btn ' + (on.single ? 'danger' : '')} disabled={dual} onClick={() => (on.single ? stopKind('single') : startMic('single'))}>{on.single ? 'Stop' : 'Single mic mode'}</button></div>
+            <button className={'btn ' + (on.single ? 'danger' : '')} disabled={dual || elsewhere} onClick={() => (on.single ? stopKind('single') : startMic('single'))}>{on.single ? 'Stop' : 'Single mic mode'}</button></div>
         </div>
         <div className="muted small" style={{ marginTop: 8 }}>Step 2: choose the Teams/Zoom/Meet tab or window (or the entire screen) and tick “Share audio”; the video is discarded. Use headphones so the candidate's voice does not leak into your mic. Single mic mode: the AI labels who is speaking; click a turn to flip it.</div>
         {wsErr && <div className="err" style={{ marginTop: 10 }}>{wsErr}</div>}

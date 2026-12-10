@@ -30,17 +30,6 @@ log = logging.getLogger("interview")
 router = APIRouter(prefix="/interview", tags=["interview"], dependencies=[Depends(current_user)])
 ws_router = APIRouter()
 
-MIGRATIONS = [
-    "ALTER TABLE iv_jobs ADD COLUMN IF NOT EXISTS rubric JSONB",
-    "ALTER TABLE iv_jobs ADD COLUMN IF NOT EXISTS jd_filename VARCHAR(300) DEFAULT ''",
-    "ALTER TABLE iv_interviews ADD COLUMN IF NOT EXISTS human_scores JSONB",
-    "ALTER TABLE iv_interviews ADD COLUMN IF NOT EXISTS recording JSONB",
-    "ALTER TABLE iv_segments ADD COLUMN IF NOT EXISTS source VARCHAR(20) DEFAULT 'live'",
-    "ALTER TABLE iv_segments ADD COLUMN IF NOT EXISTS start_sec DOUBLE PRECISION",
-    "ALTER TABLE iv_segments ADD COLUMN IF NOT EXISTS idx INTEGER DEFAULT 0",
-    "ALTER TABLE iv_interviews ADD COLUMN IF NOT EXISTS ats JSONB",
-    "ALTER TABLE iv_interviews ADD COLUMN IF NOT EXISTS copilot JSONB",
-]
 MAX_DOC_BYTES = 10_000_000
 
 
@@ -534,7 +523,48 @@ async def generate_live(iid: str, provider: str, model: str | None, actor: str, 
             i = await _load(s, iid)
             cp, new_set = live.apply_result(i.copilot, out, reason, utcnow().isoformat(), new_id())
             i.copilot = cp
+    _spawn(fold_summary(iid, provider, model, actor))  # background: never blocks the suggestions
     return {"set": new_set, "asked": cp["asked"], "level": cp.get("level")}
+
+
+_bg: set = set()
+_summary_locks: dict[str, asyncio.Lock] = {}
+
+
+def _spawn(coro) -> None:
+    t = asyncio.create_task(coro)
+    _bg.add(t)
+    t.add_done_callback(_bg.discard)
+
+
+async def _summarize(provider: str, model: str | None, actor: str, prev: str, turns: list[dict]) -> str:
+    out = await rec.run_pack_agent("conversation_summarizer", {"summary": prev, "turns": turns}, {}, provider, model, actor)
+    s = out.get("summary")
+    return s if isinstance(s, str) else ""
+
+
+async def fold_summary(iid: str, provider: str, model: str | None, actor: str, max_batches: int = 3) -> None:
+    """Fold turns older than the last RECENT_TURNS into copilot.summary (incremental, best-effort)."""
+    async with _summary_locks.setdefault(iid, asyncio.Lock()):
+        try:
+            for _ in range(max_batches):
+                st = await live.load_live_state(iid)
+                if not st:
+                    return
+                i, _job_, _cand_, segs = st
+
+                async def summarize(prev, turns):
+                    return await _summarize(provider, model, actor, prev, turns)
+                res = await live.fold_incremental(i.copilot, live.build_turns(segs), summarize)
+                if not res:
+                    return
+                async with SessionLocal() as s, s.begin():
+                    x = await _load(s, iid)
+                    if int((x.copilot or {}).get("summary_upto") or 0) != int((i.copilot or {}).get("summary_upto") or 0):
+                        return  # state moved on meanwhile
+                    x.copilot = {**(x.copilot or {}), **res}
+        except Exception:  # noqa: BLE001 - summary is an optimisation; suggestions keep working without it
+            log.warning("rolling summary failed for %s", iid, exc_info=True)
 
 
 @router.post("/interviews/{iid}/suggest")
