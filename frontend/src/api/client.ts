@@ -3,8 +3,13 @@ import type * as T from './types'
 export const API_URL: string = (import.meta.env.VITE_API_URL as string) || 'http://localhost:8000/api'
 export const WS_URL = API_URL.replace(/^http/, 'ws')
 const KEY = 'swarm_token'
-export const getToken = () => localStorage.getItem(KEY)
-export const setToken = (t: string | null) => (t ? localStorage.setItem(KEY, t) : localStorage.removeItem(KEY))
+let memToken: string | null = null // fallback when localStorage is blocked (e.g. Teams iframe storage partitioning)
+export const getToken = (): string | null => { try { return localStorage.getItem(KEY) ?? memToken } catch { return memToken } }
+export const setToken = (t: string | null) => {
+  memToken = t
+  try { t ? localStorage.setItem(KEY, t) : localStorage.removeItem(KEY) } catch { /* ignore */ }
+}
+export interface TeamsStatus { callId?: string; call_id?: string; state: string; recording?: boolean; participants?: { msi: number; aadId: string | null; displayName: string; kind: string }[]; error?: string | null; audio_connected?: boolean; last_audio_at?: string | null }
 
 export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg) } }
 
@@ -21,7 +26,7 @@ async function req<R = any>(method: string, path: string, body?: any, form = fal
   }
   if (res.status === 401 && !path.startsWith('/auth/login') && !/\/(versions|usage)$/.test(path)) {
     setToken(null)
-    if (!location.pathname.startsWith('/login')) location.href = '/login'
+    if (!location.pathname.startsWith('/login') && !location.pathname.startsWith('/teams/')) location.href = '/login'
   }
   if (!res.ok) {
     let msg = res.statusText
@@ -106,6 +111,9 @@ export const api = {
   addSegment: (id: string, b: { speaker: string; text: string }) => post(`/interview/interviews/${id}/segments`, b),
   suggest: (id: string, b: { provider: string; model: string }) => post<{ suggestions: string[]; set: T.LiveSet; run_id: string | null }>(`/interview/interviews/${id}/suggest`, b),
   ats: (id: string, b: { provider: string; model: string }) => post<T.Run>(`/interview/interviews/${id}/ats`, b),
+  teamsJoin: (id: string, b: { join_url: string; interviewer_aad_id: string | null }) => post<{ call_id: string; state: string }>(`/interview/interviews/${id}/teams/join`, b),
+  teamsLeave: (id: string) => post<{ state: string }>(`/interview/interviews/${id}/teams/leave`),
+  teamsStatus: (id: string) => get<TeamsStatus>(`/interview/interviews/${id}/teams/status`),
   evaluate: (id: string, b: { provider: string; model: string }) => post<T.Run>(`/interview/interviews/${id}/evaluate`, b),
 }
 

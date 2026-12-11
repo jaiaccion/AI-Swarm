@@ -1,6 +1,7 @@
 """Interview pack: REST API, audio WebSocket, recording upload, run hooks and output post-processors."""
 import asyncio
 import base64
+import hmac
 import json
 import logging
 import time
@@ -21,6 +22,7 @@ from app.db.base import SessionLocal, new_id, utcnow
 from app.models import Run
 from packs.interview import live
 from packs.interview import recording as rec
+from packs.interview import teams
 from packs.interview.mcp_servers._common import (clean_rubric, compare_scores, compute_ats, default_rubric, extract_document_text,
                                                  extract_skills, finalize_report_output, rubric_fingerprint,
                                                  role_level_of, score_against_rubric, stamp)
@@ -711,8 +713,12 @@ class LiveSession:
     """One audio websocket: transcribes chunks per speaker stream, merges turns, labels speakers (single-mic mode)
     and auto-triggers the live_followup agent when the candidate finishes an answer."""
 
-    def __init__(self, ws: WebSocket, iid: str):
-        self.ws, self.iid = ws, iid
+    def __init__(self, iid: str):
+        self.iid = iid
+        self.sinks: set[WebSocket] = set()      # browser sockets receiving events (hub fan-out)
+        self.bot_connected, self.last_audio_at = False, None
+        self.bot_state: dict = {"state": "establishing", "recording": False, "participants": []}
+        self.cleanup_task: asyncio.Task | None = None
         self.cfg = {"speaker": None, "provider": None, "model": None, "mode": "auto", "auto": True}
         self.q_pending = False              # an interviewer question was asked and not yet followed by a suggestion run
         self.queues: dict[str, asyncio.Queue] = {}
@@ -729,10 +735,34 @@ class LiveSession:
         self.last_call = 0.0
 
     async def send(self, msg: dict) -> None:
-        try:
-            await self.ws.send_json(msg)
-        except Exception:  # noqa: BLE001 - socket closed
-            pass
+        for ws in list(self.sinks):
+            try:
+                await ws.send_json(msg)
+            except Exception:  # noqa: BLE001 - socket closed
+                self.sinks.discard(ws)
+
+    def in_use(self) -> bool:
+        return bool(self.sinks) or self.bot_connected
+
+    def release(self) -> None:
+        """Called when a sink or the bot goes away: tear the session down 60 s after both are gone."""
+        if self.in_use() or self.cleanup_task:
+            return
+        self.cleanup_task = asyncio.create_task(self._cleanup())
+
+    async def _cleanup(self) -> None:
+        await asyncio.sleep(HUB_IDLE_SEC)
+        self.cleanup_task = None
+        if self.in_use():
+            return
+        HUB.pop(self.iid, None)
+        for t in self.tasks:
+            t.cancel()
+
+    def attach(self) -> None:
+        if self.cleanup_task:
+            self.cleanup_task.cancel()
+            self.cleanup_task = None
 
     # ---- intake
     def enqueue(self, key: str, data: bytes, recv) -> None:
@@ -757,10 +787,12 @@ class LiveSession:
             finally:
                 self.inflight -= 1
 
-    async def handle_chunk(self, tag: str | None, data: bytes, recv) -> None:
+    async def handle_chunk(self, tag: str | None, data: bytes, recv, mime: str = "audio/webm", exact: bool = False) -> None:
         if len(data) < 1200:  # too small to contain speech
             return
-        res = await manager.call("speech.transcribe", {"audio_b64": base64.b64encode(data).decode()})
+        if exact:
+            await self.send({"type": "transcribing", "speaker": tag})
+        res = await manager.call("speech.transcribe", {"audio_b64": base64.b64encode(data).decode(), "mime": mime})
         if isinstance(res, dict) and res.get("error"):
             await self.send({"type": "error", "data": res["error"]})
             return
@@ -769,6 +801,11 @@ class LiveSession:
         if live.is_noise(text, self.last_text.get(who_key)):
             return
         self.last_text[who_key] = text
+        if exact:  # bot stream: speaker already known; no call-silence heuristic, echo suppression or LLM labelling
+            if tag == "candidate":
+                self.last_call = time.monotonic()
+            await self.store(tag, text, recv, stream=f"bot-{tag}", labeled=True)
+            return
         at = recv - timedelta(seconds=CHUNK_SEC)
         epoch = at.timestamp()
         labeled = bool(tag or self.cfg["speaker"])
@@ -929,11 +966,20 @@ class LiveSession:
         if self.cfg["speaker"] not in ("interviewer", "candidate"):
             self.cfg["speaker"] = None
 
-    async def run(self) -> None:
-        self.tasks.append(asyncio.create_task(self.ticker()))
+    async def handle_text(self, m: dict) -> None:
+        if m.get("type") == "subscribe":
+            return  # listen-only socket: just a sink
+        if m.get("type") == "refresh":
+            await self.maybe_trigger("manual", force=True)
+        else:
+            self.configure(m)
+
+    async def run(self, ws: WebSocket) -> None:
+        self.attach()
+        self.sinks.add(ws)
         try:
             while True:
-                msg = await self.ws.receive()
+                msg = await ws.receive()
                 if msg.get("type") == "websocket.disconnect":
                     break
                 if msg.get("text"):
@@ -942,10 +988,7 @@ class LiveSession:
                     except ValueError:
                         continue
                     if isinstance(m, dict):
-                        if m.get("type") == "refresh":
-                            await self.maybe_trigger("manual", force=True)
-                        else:
-                            self.configure(m)
+                        await self.handle_text(m)
                     continue
                 data = msg.get("bytes")
                 if not data:
@@ -957,8 +1000,28 @@ class LiveSession:
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
-            for t in self.tasks:
-                t.cancel()
+            self.sinks.discard(ws)
+            self.release()
+
+
+HUB: dict[str, LiveSession] = {}
+HUB_IDLE_SEC = 60
+
+
+async def get_hub(iid: str) -> LiveSession:
+    """One LiveSession per interview, shared by browser sockets and the Teams bot."""
+    sess = HUB.get(iid)
+    if sess:
+        sess.attach()
+        return sess
+    sess = LiveSession(iid)
+    HUB[iid] = sess
+    sess.tasks.append(asyncio.create_task(sess.ticker()))
+    try:  # the global model (Settings) is resolved once at session creation
+        sess.cfg["provider"], sess.cfg["model"] = await gateway.resolve_model(None, None)
+    except Exception as exc:  # noqa: BLE001
+        sess.init_error = f"{exc}. Transcription works, but suggestions are disabled."
+    return sess
 
 
 @ws_router.websocket("/ws/interview/{iid}/audio")
@@ -974,12 +1037,214 @@ async def ws_audio(ws: WebSocket, iid: str, token: str | None = None):
             await ws.close(code=4404)
             return
     await ws.accept()
-    sess = LiveSession(ws, iid)
-    try:  # the global model (Settings) is resolved once at connection start
-        sess.cfg["provider"], sess.cfg["model"] = await gateway.resolve_model(None, None)
+    sess = await get_hub(iid)
+    if getattr(sess, "init_error", None):
+        try:
+            await ws.send_json({"type": "error", "data": sess.init_error})
+        except Exception:  # noqa: BLE001
+            pass
+    await sess.run(ws)
+
+
+# ---------------------------------------------------------------- Teams bot
+TEAMS_CALLS: dict[str, dict] = {}   # iid -> {"call_id", "state"}
+
+
+def _bot() -> "teams.BotClient":
+    if not settings.bot_service_url.strip():
+        raise HTTPException(503, "Teams bot not configured")
+    return teams.BotClient(settings.bot_service_url, settings.bot_shared_secret)
+
+
+def _bot_status(sess: LiveSession) -> dict:
+    return {"type": "bot_status", "state": sess.bot_state.get("state"), "recording": sess.bot_state.get("recording", False),
+            "participants": sess.bot_state.get("participants", [])}
+
+
+@ws_router.websocket("/ws/interview/{iid}/bot-audio")
+async def ws_bot_audio(ws: WebSocket, iid: str, secret: str | None = None):
+    """Teams media bot -> backend: JSON roster/status text frames and TAUD binary PCM frames (see docs/TEAMS_PLAN.md)."""
+    given = secret or ws.headers.get("x-bot-secret") or ""
+    expected = settings.bot_shared_secret
+    if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
+        await ws.close(code=4401)
+        return
+    async with SessionLocal() as s:
+        if not await s.get(Interview, iid):
+            await ws.close(code=4404)
+            return
+    await ws.accept()
+    sess = await get_hub(iid)
+    sess.bot_connected = True
+    mapper = teams.RoleMapper()
+    segs: dict[int, teams.Segmenter] = {}
+    pending: dict[int, list[tuple[bytes, object]]] = {}    # utterances from MSIs not yet in the roster
+    queues: dict[str, asyncio.Queue] = {}
+    sem = asyncio.Semaphore(3)
+    tasks: list[asyncio.Task] = []
+
+    async def worker(q: asyncio.Queue):
+        while True:
+            role, pcm, recv = await q.get()
+            try:
+                async with sem:
+                    await sess.handle_chunk(role, teams.pcm_to_wav(pcm), recv, mime="audio/wav", exact=True)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("bot chunk failed: %s", exc)
+            finally:
+                q.task_done()
+
+    def emit(role: str, pcm: bytes, recv) -> None:
+        if role not in queues:  # one ordered queue per speaker role
+            queues[role] = asyncio.Queue()
+            tasks.append(asyncio.create_task(worker(queues[role])))
+        queues[role].put_nowait((role, pcm, recv))
+
+    def dispatch(msi: int, utts: list[bytes]) -> None:
+        for u in utts:
+            role = mapper.role(msi)
+            if role is None:
+                pending.setdefault(msi, []).append((u, utcnow()))
+            else:
+                emit(role, u, utcnow())
+
+    def drain_pending() -> None:
+        for msi in list(pending):
+            role = mapper.role(msi)
+            if role:
+                for u, recv in pending.pop(msi):
+                    emit(role, u, recv)
+
+    async def idle_loop():
+        while True:
+            await asyncio.sleep(0.2)
+            for msi, sg in list(segs.items()):
+                dispatch(msi, sg.idle_flush())
+            drain_pending()
+
+    async def status():
+        sess.bot_state["participants"] = mapper.participants()
+        await sess.send(_bot_status(sess))
+
+    tasks.append(asyncio.create_task(idle_loop()))
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if msg.get("text"):
+                try:
+                    m = json.loads(msg["text"])
+                except ValueError:
+                    continue
+                if not isinstance(m, dict):
+                    continue
+                t = m.get("type")
+                mapper.update(m)
+                if t == "hello":
+                    sess.bot_state.update(state="established")
+                elif t == "recording":
+                    sess.bot_state["recording"] = m.get("status") == "recording"
+                elif t == "bye":
+                    sess.bot_state.update(state="terminated", recording=False)
+                elif t == "participant_left":
+                    sg = segs.pop(int(m.get("msi", -1)), None)
+                    if sg:
+                        dispatch(int(m["msi"]), sg.flush())
+                if t in ("hello", "participant", "participant_left", "recording", "bye"):
+                    drain_pending()
+                    await status()
+                continue
+            data = msg.get("bytes")
+            if not data:
+                continue
+            try:
+                fr = teams.parse_frame(data)
+            except ValueError as exc:
+                log.info("bad bot frame: %s", exc)
+                continue
+            sess.last_audio_at = utcnow()
+            sg = segs.get(fr.msi)
+            if sg is None:
+                sg = segs[fr.msi] = teams.Segmenter(settings.bot_vad_silence_ms, settings.bot_vad_max_ms, settings.bot_vad_rms)
+            dispatch(fr.msi, sg.push(fr.ts_ms, fr.pcm))
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        for msi, sg in segs.items():
+            mapper.role(msi)
+            dispatch(msi, sg.flush())
+        for msi in list(pending):  # flushed on disconnect: unknown speakers count as candidate
+            for u, recv in pending.pop(msi):
+                emit("candidate", u, recv)
+        try:
+            await asyncio.wait_for(asyncio.gather(*(q.join() for q in queues.values())), 60)
+        except Exception:  # noqa: BLE001
+            pass
+        for t in tasks:
+            t.cancel()
+        sess.bot_connected = False
+        sess.bot_state.update(state="terminated", recording=False)
+        await sess.send(_bot_status(sess))
+        sess.release()
+
+
+class TeamsJoinBody(BaseModel):
+    join_url: str
+    interviewer_aad_id: str | None = None
+
+
+@router.post("/interviews/{iid}/teams/join")
+async def teams_join(iid: str, body: TeamsJoinBody, user=Depends(current_user)):
+    bot = _bot()
+    async with SessionLocal() as s:
+        await _load(s, iid)
+    try:
+        r = await bot.request("POST", "/calls/join", json={"joinUrl": body.join_url, "interviewId": iid,
+                                                            "interviewerAadId": body.interviewer_aad_id})
     except Exception as exc:  # noqa: BLE001
-        await sess.send({"type": "error", "data": f"{exc}. Transcription works, but suggestions are disabled."})
-    await sess.run()
+        raise HTTPException(502, f"Teams bot unreachable: {type(exc).__name__}")
+    if r.status_code not in (200, 202):
+        raise HTTPException(r.status_code if r.status_code in (400, 401, 409) else 502, f"Teams bot refused: {r.text[:200]}")
+    d = r.json()
+    TEAMS_CALLS[iid] = {"call_id": d.get("callId"), "state": d.get("state", "establishing")}
+    await audit.record(user["username"], "teams.join", "interview", iid, {"call_id": d.get("callId")})
+    return {"call_id": d.get("callId"), "state": TEAMS_CALLS[iid]["state"]}
+
+
+@router.post("/interviews/{iid}/teams/leave")
+async def teams_leave(iid: str, user=Depends(current_user)):
+    bot = _bot()
+    call = TEAMS_CALLS.get(iid)
+    if call and call.get("call_id"):
+        try:
+            await bot.request("DELETE", f"/calls/{call['call_id']}")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"Teams bot unreachable: {type(exc).__name__}")
+    TEAMS_CALLS.pop(iid, None)
+    await audit.record(user["username"], "teams.leave", "interview", iid, {"call_id": (call or {}).get("call_id")})
+    return {"state": "terminated"}
+
+
+@router.get("/interviews/{iid}/teams/status")
+async def teams_status(iid: str):
+    bot = _bot()
+    call = TEAMS_CALLS.get(iid)
+    sess = HUB.get(iid)
+    extra = {"audio_connected": bool(sess and sess.bot_connected),
+             "last_audio_at": sess.last_audio_at.isoformat() if sess and sess.last_audio_at else None}
+    if not call:
+        return {"state": "terminated", "recording": False, "participants": [], **extra}
+    try:
+        r = await bot.request("GET", f"/calls/{call['call_id']}")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Teams bot unreachable: {type(exc).__name__}")
+    if r.status_code == 404:
+        TEAMS_CALLS.pop(iid, None)
+        return {"state": "terminated", "recording": False, "participants": [], **extra}
+    if r.status_code != 200:
+        raise HTTPException(502, f"Teams bot error {r.status_code}")
+    return {**r.json(), **extra}
 
 
 # ---------------------------------------------------------------- run hooks

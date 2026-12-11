@@ -41,6 +41,15 @@ class Settings(BaseSettings):
     groq_daily_token_budget: int = 500000
     gemini_daily_token_budget: int = 1000000
 
+    bot_service_url: str = ""
+    bot_shared_secret: str = ""
+    bot_vad_silence_ms: int = 700
+    bot_vad_max_ms: int = 8000
+    bot_vad_rms: int = 500
+    teams_frame_ancestors: str = ("https://teams.microsoft.com https://*.teams.microsoft.com https://*.office.com "
+                                  "https://*.cloud.microsoft https://*.skype.com")
+    public_host: str = ""
+
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     packs_dir: str = str(BACKEND_DIR / "packs")
     eval_char_budget: int = 16000  # max chars of Q&A turns sent to the evaluator (long answers trimmed)
@@ -67,7 +76,11 @@ class Settings(BaseSettings):
 
     @property
     def cors_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        out = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        host = self.public_host.strip().removeprefix("https://").removeprefix("http://").strip("/")
+        if host and f"https://{host}" not in out:
+            out.append(f"https://{host}")
+        return out
 
 
 @lru_cache

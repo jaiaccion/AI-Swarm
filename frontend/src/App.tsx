@@ -13,6 +13,8 @@ import Audit from './pages/Audit'
 import Integrations from './pages/Integrations'
 import Settings from './pages/Settings'
 import { useParams } from 'react-router-dom'
+import TeamsConfig from './pages/TeamsConfig'
+import TeamsPanel from './pages/TeamsPanel'
 import CopilotCompact from './pages/CopilotCompact'
 
 function Guard({ children }: { children: JSX.Element }) {
@@ -25,6 +27,8 @@ function CompactRoute() {
 export default function App() {
   return (
     <Routes>
+      <Route path="/teams/config" element={<TeamsConfig />} />
+      <Route path="/teams/panel" element={<TeamsPanel />} />
       <Route path="/login" element={<Login />} />
       <Route path="interviews/:id/copilot" element={<Guard><CompactRoute /></Guard>} />
       <Route element={<Guard><Layout /></Guard>}>

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "1.0.0",
+  "id": "{{APP_ID}}",
+  "developer": {
+    "name": "AI Swarm",
+    "websiteUrl": "https://{{PUBLIC_HOST}}",
+    "privacyUrl": "https://{{PUBLIC_HOST}}/privacy",
+    "termsOfUseUrl": "https://{{PUBLIC_HOST}}/terms"
+  },
+  "icons": { "color": "color.png", "outline": "outline.png" },
+  "name": { "short": "AI Copilot", "full": "AI Interview Copilot" },
+  "description": {
+    "short": "Live AI interview copilot for Teams meetings.",
+    "full": "Joins a Teams meeting as a recording bot, transcribes the interview and shows live suggested questions and notes to the interviewer in the meeting side panel."
+  },
+  "accentColor": "#1F6FEB",
+  "configurableTabs": [
+    {
+      "configurationUrl": "https://{{PUBLIC_HOST}}/teams/config",
+      "canUpdateConfiguration": true,
+      "scopes": ["groupChat", "team"],
+      "context": ["meetingSidePanel", "meetingChatTab", "meetingDetailsTab"]
+    }
+  ],
+  "bots": [
+    {
+      "botId": "{{BOT_APP_ID}}",
+      "scopes": ["groupChat", "team"],
+      "supportsCalling": true,
+      "supportsVideo": false
+    }
+  ],
+  "validDomains": ["{{PUBLIC_HOST}}"]
+}

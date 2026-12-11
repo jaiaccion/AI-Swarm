@@ -35,6 +35,13 @@ services:
       NEO4J_URI: bolt://neo4j:7687
       OLLAMA_BASE_URL: ${DOCKER_OLLAMA_URL:-http://host.docker.internal:11434}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080}
+      BOT_SERVICE_URL: ${BOT_SERVICE_URL:-}
+      BOT_SHARED_SECRET: ${BOT_SHARED_SECRET:-}
+      BOT_VAD_SILENCE_MS: ${BOT_VAD_SILENCE_MS:-700}
+      BOT_VAD_MAX_MS: ${BOT_VAD_MAX_MS:-8000}
+      BOT_VAD_RMS: ${BOT_VAD_RMS:-500}
+      PUBLIC_HOST: ${PUBLIC_HOST:-}
+      TEAMS_FRAME_ANCESTORS: ${TEAMS_FRAME_ANCESTORS:-https://teams.microsoft.com https://*.teams.microsoft.com https://*.office.com https://*.cloud.microsoft https://*.skype.com}
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes: [modelcache:/root/.cache]
     ports: ["8000:8000"]
