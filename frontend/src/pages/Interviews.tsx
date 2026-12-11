@@ -16,6 +16,25 @@ function NewCandidate({ onClose }: { onClose: () => void }) {
   )
 }
 
+function QuickCopilot() {
+  const qc = useQueryClient(); const nav = useNavigate()
+  const m = useMutation({
+    mutationFn: () => {
+      const f = new FormData()
+      const when = new Date().toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      f.append('name', `Quick session ${when}`)
+      f.append('job_title', 'General interview')
+      f.append('job_description', 'Quick AI Copilot session started without candidate details. General interview: assess the candidate on the topics the interviewer asks about. Add the real job description and resume in the Details tab for sharper suggestions and evaluation.')
+      return api.intake(f)
+    },
+    onSuccess: i => { qc.invalidateQueries({ queryKey: ['interviews'] }); nav(`/interviews/${i.id}?tab=live`) },
+  })
+  return <>
+    <button className="btn lime" title="Start a live session now; add candidate details later if you want" onClick={() => m.mutate()} disabled={m.isPending}>{m.isPending ? 'Starting…' : 'AI Copilot'}</button>
+    {m.error && <ErrorBox error={m.error} />}
+  </>
+}
+
 export default function Interviews() {
   const [modal, setModal] = useState(false)
   const ints = useQuery({ queryKey: ['interviews'], queryFn: api.interviews, refetchInterval: 10000 })
@@ -24,6 +43,7 @@ export default function Interviews() {
   return (
     <>
       <PageHead title="Interviews" sub="Candidates, jobs and interview workspaces">
+        <QuickCopilot />
         <button className="btn primary" onClick={() => setModal(true)}>+ Candidate</button>
       </PageHead>
       <ErrorBox error={ints.error} />

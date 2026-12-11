@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
 import { useLiveCapture } from '../components/useLiveCapture'
 import CandidateForm from '../components/CandidateForm'
@@ -393,7 +393,8 @@ function Evaluation({ iv, choice }: { iv: Interview; choice: ReturnType<typeof u
 
 export default function InterviewDetail() {
   const { id = '' } = useParams()
-  const [tab, setTab] = useState<Tab>('details')
+  const [search] = useSearchParams()
+  const [tab, setTab] = useState<Tab>((search.get('tab') as Tab) || 'details')
   const q = useQuery({ queryKey: ['interview', id], queryFn: () => api.interview(id), refetchInterval: 5000 })
   const choice = useModelChoice()
   const iv = q.data
