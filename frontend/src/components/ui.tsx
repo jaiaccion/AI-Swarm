@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 
-export const Badge = ({ s }: { s: string }) => <span className={`badge ${s}`}>{s.replace(/_/g, ' ')}</span>
+export const Badge = ({ s }: { s?: string | null }) => s ? <span className={`badge ${s}`}>{String(s).replace(/_/g, ' ')}</span> : null
 export const ErrorBox = ({ error }: { error: unknown }) =>
   error ? <div className="err">{(error as Error).message || String(error)}</div> : null
 export const Empty = ({ children }: { children: ReactNode }) => <div className="empty">{children}</div>

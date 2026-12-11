@@ -237,7 +237,7 @@ function RecordingTab({ iv, choice }: { iv: Interview; choice: ReturnType<typeof
       <div className="card">
         <div className="row"><h3 style={{ margin: 0 }}>Labelled transcript</h3><span className="spacer" />
           {segs.length > 0 && <button className="btn" disabled={active || rl.isPending || !choice.ready} onClick={() => rl.mutate()}>Re-run speaker labelling</button>}</div>
-        <p className="muted small">Wrong speaker? Click the label to flip it. Only the candidate's answers are scored in the evaluation.</p>
+        <p className="muted small">Each line is tagged with who said it, so the evaluation scores only the <b>candidate's</b> answers (your questions are used as context). If a line has the wrong speaker, click its label to flip it.</p>
         <ErrorBox error={flip.error || rl.error} />
         {segs.length === 0 ? <Empty>No recording transcript yet.</Empty> : (
           <div className="chat" style={{ maxHeight: 460 }}>
