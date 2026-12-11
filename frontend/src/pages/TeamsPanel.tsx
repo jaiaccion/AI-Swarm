@@ -97,6 +97,7 @@ function Session({ ctx }: { ctx: TeamsCtx }) {
           <button className="btn small" onClick={() => pick(null)} title="Link a different interview">Change</button>
         </div>
         {!active && !joinUrl && <input placeholder="Paste the meeting link" value={joinUrl} onChange={e => setJoinUrl(e.target.value)} />}
+        {!active && <div className="small muted" style={{ marginTop: 6 }}>No Teams bot set up? <a href={`${window.location.origin}/interviews/${iid}?tab=live`} target="_blank" rel="noreferrer">Open capture in your browser ↗</a>, click <b>Start listening</b> and share the Teams tab/screen with audio. Transcript and suggestions appear here.</div>}
         {status?.error && <div className="err small">{status.error}</div>}
         <ErrorBox error={err} />
       </div>

@@ -1,6 +1,8 @@
 import type * as T from './types'
 
-export const API_URL: string = (import.meta.env.VITE_API_URL as string) || 'http://localhost:8000/api'
+const RAW_API: string = (import.meta.env.VITE_API_URL as string) || 'http://localhost:8000/api'
+// a relative value ("/api") means: same host as the page (nginx proxies it), so one public URL serves UI + API
+export const API_URL: string = RAW_API.startsWith('/') ? window.location.origin + RAW_API : RAW_API
 export const WS_URL = API_URL.replace(/^http/, 'ws')
 const KEY = 'swarm_token'
 let memToken: string | null = null // fallback when localStorage is blocked (e.g. Teams iframe storage partitioning)

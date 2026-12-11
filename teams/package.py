@@ -44,7 +44,10 @@ def main():
     ap.add_argument("--app-id", default=os.getenv("TEAMS_APP_ID"))
     ap.add_argument("--bot-app-id", default=os.getenv("TEAMS_BOT_APP_ID"))
     ap.add_argument("--public-host", default=os.getenv("PUBLIC_HOST"))
+    ap.add_argument("--panel-only", action="store_true", help="side panel only, no bot (no Entra/admin consent needed)")
     a = ap.parse_args()
+    if a.panel_only:
+        a.bot_app_id = a.bot_app_id or "00000000-0000-0000-0000-000000000000"
     missing = [n for n, v in (("TEAMS_APP_ID", a.app_id), ("TEAMS_BOT_APP_ID", a.bot_app_id), ("PUBLIC_HOST", a.public_host)) if not v]
     if missing:
         sys.exit("Missing: " + ", ".join(missing))
@@ -56,7 +59,10 @@ def main():
     text = text.replace("{{APP_ID}}", a.app_id).replace("{{BOT_APP_ID}}", a.bot_app_id).replace("{{PUBLIC_HOST}}", host)
     if "{{" in text:
         sys.exit("Unfilled placeholder in manifest")
-    json.loads(text)
+    manifest = json.loads(text)
+    if a.panel_only:
+        manifest.pop("bots", None)
+        text = json.dumps(manifest, indent=2)
     for name, fn in (("color.png", color_icon), ("outline.png", outline_icon)):
         if not (HERE / name).exists():
             (HERE / name).write_bytes(fn())

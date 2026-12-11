@@ -53,7 +53,7 @@ services:
     build:
       context: ./frontend
       args:
-        VITE_API_URL: http://localhost:8000/api
+        VITE_API_URL: /api
     ports: ["${FRONTEND_HOST_PORT:-5173}:80"]
     depends_on: [backend]
 
