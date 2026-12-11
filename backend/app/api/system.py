@@ -53,12 +53,14 @@ async def get_settings():
     for p in gateway.PROVIDERS:
         providers.append({"id": p, "model": gateway.default_model(p), "configured": gateway.is_configured(p),
                           "daily_budget": budgets.get(p, 0), "used_today": await gateway.used_today(p)})
-    return {"providers": providers, "speech_engine": await get_speech_engine()}
+    return {"providers": providers, "speech_engine": await get_speech_engine(),
+            "active_model": await gateway.get_active_model()}
 
 
 class SettingsIn(BaseModel):
     speech_engine: str | None = None
     budgets: dict[str, int] | None = None
+    active_model: str | None = None
 
 
 @router.put("/settings")
@@ -69,12 +71,18 @@ async def put_settings(body: SettingsIn, user=Depends(current_user)):
                 from fastapi import HTTPException
                 raise HTTPException(400, "speech_engine must be 'local' or 'groq'")
             await s.merge(SettingKV(key="speech_engine", value={"value": body.speech_engine}))
+        if body.active_model is not None:
+            if body.active_model not in gateway.MODEL_IDS:
+                from fastapi import HTTPException
+                raise HTTPException(400, f"active_model must be one of {', '.join(gateway.MODEL_IDS)}")
+            await s.merge(SettingKV(key="active_model", value={"id": body.active_model}))
         if body.budgets:
             cur = await gateway.get_budgets()
             cur.update({k: v for k, v in body.budgets.items() if k in ("groq", "gemini", "anthropic", "openai") and v >= 0})
             await s.merge(SettingKV(key="budgets", value=cur))
     await audit.record(user["username"], "settings.updated", "settings", None,
-                       {"speech_engine": body.speech_engine, "budgets": body.budgets})
+                       {"speech_engine": body.speech_engine, "budgets": body.budgets,
+                        "active_model": body.active_model})
     return await get_settings()
 
 

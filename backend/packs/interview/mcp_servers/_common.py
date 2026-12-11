@@ -118,7 +118,7 @@ def weighted_overall(scored: list[dict]) -> float | None:
     tw = sum(float(c.get("weight") or 0) for c in scored if c.get("score") is not None)
     if tw <= 0:
         return None
-    return round(sum(float(c["weight"]) * float(c["score"]) for c in scored if c.get("score") is not None) / tw, 2)
+    return round(sum(float(c.get("weight") or 0) * float(c["score"]) for c in scored if c.get("score") is not None) / tw, 2)
 
 
 def recommendation_for(score: float | None) -> str | None:

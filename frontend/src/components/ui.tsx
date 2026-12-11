@@ -1,4 +1,5 @@
-import { ReactNode, useState } from 'react'
+import { ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 
@@ -31,26 +32,18 @@ export function parseJson(text: string): { ok: true; v: any } | { ok: false; err
   try { return { ok: true, v: text.trim() ? JSON.parse(text) : {} } } catch (e) { return { ok: false, error: 'Invalid JSON: ' + (e as Error).message } }
 }
 
-/** Provider/model chooser; unconfigured models are disabled. value = "provider::model" */
+/** Global model (chosen in Settings). Shape kept: {provider, model, ready} */
 export function useModelChoice() {
-  const q = useQuery({ queryKey: ['models'], queryFn: api.models })
-  const [val, setVal] = useState('')
-  const models = q.data || []
-  const first = models.find(m => m.configured)
-  const cur = val || (first ? `${first.provider}::${first.model}` : '')
-  const [provider, model] = cur.split('::')
-  const el = (
-    <select value={cur} onChange={e => setVal(e.target.value)}>
-      {models.length === 0 && <option value="">No models available</option>}
-      {models.map(m => (
-        <option key={m.provider + m.model} value={`${m.provider}::${m.model}`} disabled={!m.configured}>
-          {m.provider} / {m.model}{m.configured ? '' : ' — add key in .env'}
-        </option>
-      ))}
-    </select>
-  )
-  return { el, provider: provider || '', model: model || '', ready: !!cur, set: setVal }
+  const st = useQuery({ queryKey: ['settings'], queryFn: api.settings })
+  const ms = useQuery({ queryKey: ['models'], queryFn: api.models })
+  const id = st.data?.active_model ?? null
+  const opt = (ms.data || []).find(m => m.id === id)
+  return { el: null as ReactNode, id, label: opt?.label ?? id ?? '', provider: opt?.provider ?? '', model: opt?.model ?? '', ready: !!id && !!opt?.configured, set: (_v: string) => {} }
 }
 export function ModelPicker({ choice }: { choice: ReturnType<typeof useModelChoice> }) {
-  return <div style={{ minWidth: 230 }}>{choice.el}</div>
+  return (
+    <div className="muted small" style={{ minWidth: 160 }}>
+      Model: <b>{choice.label || 'not selected'}</b> · <Link to="/settings">change in Settings</Link>
+    </div>
+  )
 }

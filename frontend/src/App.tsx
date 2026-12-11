@@ -10,7 +10,6 @@ import Interviews from './pages/Interviews'
 import InterviewDetail from './pages/InterviewDetail'
 import Approvals from './pages/Approvals'
 import Audit from './pages/Audit'
-import KnowledgeGraph from './pages/KnowledgeGraph'
 import Integrations from './pages/Integrations'
 import Settings from './pages/Settings'
 import { useParams } from 'react-router-dom'
@@ -38,7 +37,6 @@ export default function App() {
         <Route path="interviews/:id" element={<InterviewDetail />} />
         <Route path="approvals" element={<Approvals />} />
         <Route path="audit" element={<Audit />} />
-        <Route path="graph" element={<KnowledgeGraph />} />
         <Route path="integrations" element={<Integrations />} />
         <Route path="settings" element={<Settings />} />
       </Route>

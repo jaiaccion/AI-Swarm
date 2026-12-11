@@ -65,10 +65,10 @@ def make_chunk(src: Path, dst: Path, start: float, length: float) -> None:
 
 
 def heuristic_speaker(text: str, prev: str | None) -> str:
-    t = text.strip()
-    if t.endswith("?"):
+    from packs.interview.live import is_question
+    if is_question(text):
         return "interviewer"
-    return "candidate" if prev in (None, "interviewer", "candidate") else "candidate"
+    return prev or "candidate"
 
 
 async def set_state(iid: str, **fields) -> dict:

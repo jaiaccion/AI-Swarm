@@ -10,7 +10,9 @@
   "default_provider": "groq",
   "default_model": "",
   "input_schema": {
-    "interview_id": "string"
+    "interview_id": "string",
+    "current": "object (interviewer's latest question, candidate answer, matched_suggestion_id, own_question)",
+    "unasked": "array (earlier suggestions not yet asked)"
   },
   "output_schema": {
     "last_answer": {
@@ -26,7 +28,8 @@
         "why": "",
         "difficulty": "easy|medium|hard",
         "competency": "rubric competency name",
-        "sample_answer": "3-5 bullet points or 2-3 sentences"
+        "sample_answer": "3-5 bullet points or 2-3 sentences",
+        "id": "optional"
       }
     ]
   },

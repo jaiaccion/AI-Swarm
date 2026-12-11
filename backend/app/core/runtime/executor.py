@@ -44,6 +44,14 @@ async def build_snapshot(s, swarm: Swarm) -> dict:
     keys = {n["agent_key"] for n in definition["nodes"] if n.get("agent_key")}
     if any(n["type"] == "moderator" for n in definition["nodes"]):
         keys.add("moderator")
+    if not definition["nodes"]:
+        raise RunError("This swarm has no nodes \u2014 add at least one agent before running it")
+    missing = []
+    for k in sorted(keys):
+        if k != "moderator" and not (await s.execute(select(Agent.id).where(Agent.key == k))).scalar():
+            missing.append(k)
+    if missing:
+        raise RunError("Swarm references agents that do not exist: " + ", ".join(missing))
     agents = {}
     for key in keys:
         row = (await s.execute(select(Agent).where(Agent.key == key))).scalar()

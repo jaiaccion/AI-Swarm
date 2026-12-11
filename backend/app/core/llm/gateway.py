@@ -208,30 +208,62 @@ async def chat(provider: str, model: str | None, system: str, user: str, *, json
     return res
 
 
-async def list_models() -> list[dict]:
-    names = [settings.groq_model]
-    if settings.groq_configured:  # live list so the UI only offers models this key can use
-        try:
-            r = await _http().get("https://api.groq.com/openai/v1/models", timeout=5,
-                                  headers={"Authorization": f"Bearer {settings.groq_api_key}"})
-            names += [m["id"] for m in r.json().get("data", []) if not any(
-                x in m["id"] for x in ("whisper", "guard", "orpheus", "safeguard", "allam"))]
-        except Exception:  # noqa: BLE001
-            names += ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
-    out = [{"provider": "groq", "model": m, "configured": settings.groq_configured} for m in dict.fromkeys(names)]
-    out += [{"provider": "gemini", "model": m, "configured": settings.gemini_configured}
-            for m in dict.fromkeys([settings.gemini_model, "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"])]
-    out += [{"provider": "anthropic", "model": m, "configured": settings.anthropic_configured}
-            for m in dict.fromkeys([settings.anthropic_model, "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"])]
-    out += [{"provider": "openai", "model": m, "configured": settings.openai_configured}
-            for m in dict.fromkeys([settings.openai_model, "gpt-5", "gpt-5-mini"])]
-    names = [settings.ollama_model]
+MODEL_OPTIONS = [
+    {"id": "groq", "label": "Groq", "provider": "groq"},
+    {"id": "claude", "label": "Claude", "provider": "anthropic"},
+    {"id": "codex", "label": "Codex (OpenAI)", "provider": "openai"},
+    {"id": "gemini", "label": "Gemini", "provider": "gemini"},
+    {"id": "qwen", "label": "Qwen (local)", "provider": "ollama", "model": "qwen2.5"},
+    {"id": "llama3.2", "label": "Llama 3.2 (local)", "provider": "ollama", "model": "llama3.2"},
+]
+MODEL_IDS = [o["id"] for o in MODEL_OPTIONS]
+
+
+def option_model(opt: dict) -> str:
+    return opt.get("model") or default_model(opt["provider"])
+
+
+def option_for(option_id: str) -> dict | None:
+    return next((o for o in MODEL_OPTIONS if o["id"] == option_id), None)
+
+
+async def get_active_model() -> str | None:
+    async with SessionLocal() as s:
+        row = await s.get(SettingKV, "active_model")
+    mid = (row.value or {}).get("id") if row else None
+    return mid if mid in MODEL_IDS else None
+
+
+async def resolve_model(provider: str | None, model: str | None) -> tuple[str, str]:
+    """Explicit provider wins; otherwise the global active model. Raises ProviderNotConfigured if none set."""
+    if provider:
+        return provider, model or default_model(provider)
+    mid = await get_active_model()
+    opt = option_for(mid) if mid else None
+    if not opt:
+        raise ProviderNotConfigured("No global model selected \u2014 choose one in Settings")
+    return opt["provider"], option_model(opt)
+
+
+async def _ollama_tags() -> set[str] | None:
     try:
         r = await _http().get(settings.ollama_base_url.rstrip("/") + "/api/tags", timeout=2)
-        names += [m["name"] for m in r.json().get("models", [])]
+        return {m["name"] for m in r.json().get("models", [])}
     except Exception:  # noqa: BLE001
-        pass
-    out += [{"provider": "ollama", "model": m, "configured": True} for m in dict.fromkeys(names)]
+        return None
+
+
+async def list_models() -> list[dict]:
+    tags = await _ollama_tags()
+
+    def has(model: str) -> bool:
+        return bool(tags) and any(t == model or t.split(":")[0] == model or t == f"{model}:latest" for t in tags)
+
+    out = []
+    for o in MODEL_OPTIONS:
+        model = option_model(o)
+        conf = has(model) if o["provider"] == "ollama" else is_configured(o["provider"])
+        out.append({"id": o["id"], "label": o["label"], "provider": o["provider"], "model": model, "configured": conf})
     return out
 
 

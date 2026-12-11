@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
+import { ModelOptions, useSetModel } from '../components/ModelGate'
 import { Badge, ErrorBox, Loading, PageHead, num } from '../components/ui'
 
 export default function Settings() {
@@ -9,6 +10,7 @@ export default function Settings() {
   const h = useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 20000 })
   const [budgets, setBudgets] = useState<Record<string, string>>({})
   const save = useMutation({ mutationFn: api.putSettings, onSuccess: () => qc.invalidateQueries({ queryKey: ['settings'] }) })
+  const setModel = useSetModel()
   const saveBudgets = () => {
     const b: Record<string, number> = {}
     Object.entries(budgets).forEach(([k, v]) => { if (v !== '' && !isNaN(+v)) b[k] = +v })
@@ -19,6 +21,12 @@ export default function Settings() {
       <PageHead title="Settings" sub="Providers, budgets, speech engine and health" />
       <ErrorBox error={s.error || save.error} />
       {s.isLoading && <Loading />}
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3>Model</h3>
+        <p className="muted small">One global model used by every agent, swarm and the interview copilot.</p>
+        <ErrorBox error={setModel.error} />
+        <ModelOptions value={s.data?.active_model ?? null} onPick={id => setModel.mutate(id)} />
+      </div>
       <div className="grid g2">
         <div className="card">
           <h3>LLM providers</h3>

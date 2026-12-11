@@ -2,8 +2,8 @@ export type Json = any
 export interface User { username: string; roles: string[] }
 export interface Health { status: string; postgres: string; neo4j: string; ollama: string; groq: string; gemini: string; anthropic: string; openai: string; speech: string }
 export interface ProviderSetting { id: string; model: string; configured: boolean; daily_budget: number; used_today: number }
-export interface Settings { providers: ProviderSetting[]; speech_engine: 'local' | 'groq' }
-export interface LlmModel { provider: string; model: string; configured: boolean }
+export interface Settings { providers: ProviderSetting[]; speech_engine: 'local' | 'groq'; active_model: string | null }
+export interface LlmModel { id: string; label: string; provider: string; model: string; configured: boolean }
 export interface Agent {
   id: string; key: string; name: string; role: string; description: string; system_prompt: string
   tools: string[]; default_provider: string; default_model: string; input_schema: Json; output_schema: Json
@@ -74,3 +74,4 @@ export interface Interview {
   human_scores: HumanScores | null; recording: Recording | null; comparison: Comparison | null
   segments?: Segment[]; suggestions?: Suggestion[]; job_reused?: boolean; job_forked?: boolean
 }
+export interface AgentUsage { swarm_id: string; name: string; key: string; status: string; nodes: { id: string; type: string; agent?: string; label: string }[]; edges: { source: string; target: string }[] }

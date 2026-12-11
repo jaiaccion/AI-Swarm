@@ -4,8 +4,11 @@ import { Link, useParams } from 'react-router-dom'
 import { api } from '../api/client'
 import { useLiveCapture } from '../components/useLiveCapture'
 import CandidateForm from '../components/CandidateForm'
-import type { Interview, RubricItem } from '../api/types'
-import { Badge, Empty, ErrorBox, Json, Loading, ModelPicker, PageHead, num, useModelChoice } from '../components/ui'
+import type { Interview, LiveItem, RubricItem } from '../api/types'
+
+/** Suggestion item as stored by the server: status new|asked|stale, stable id. */
+export type LiveItemX = LiveItem & { id?: string; status?: 'new' | 'asked' | 'stale' }
+import { Badge, Empty, ErrorBox, Json, Loading, PageHead, num, useModelChoice } from '../components/ui'
 
 type Tab = 'details' | 'ats' | 'recording' | 'live' | 'rubric' | 'evaluation'
 
@@ -31,10 +34,10 @@ function AtsTab({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useMo
   const noResume = !(iv.candidate?.resume_text || '').trim()
   return (
     <div className="card">
-      <div className="row"><ModelPicker choice={choice} />
+      <div className="row">
         <button className="btn primary" disabled={!choice.ready || busy || noResume} onClick={() => m.mutate()}>{busy ? 'Analyzing…' : a ? 'Re-analyze profile' : 'Analyze profile'}</button>
         <RunTokens id={runId} /></div>
-      <div className="muted small" style={{ marginTop: 6 }}>Compares the resume with the job description and skills. Not run automatically: pick a model and click the button.</div>
+      <div className="muted small" style={{ marginTop: 6 }}>Compares the resume with the job description and skills. Not run automatically: click the button (uses the model chosen in Settings).</div>
       {noResume && <div className="warn-box" style={{ marginTop: 10 }}>Add the candidate's resume in the Details tab first.</div>}
       {iv.ats_stale && <div className="warn-box" style={{ marginTop: 10 }}>The job changed after this analysis; re-analyze to refresh.</div>}
       <ErrorBox error={m.error} />
@@ -71,18 +74,44 @@ function AtsTab({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useMo
 
 type Speaker = 'interviewer' | 'candidate'
 
+export function SuggestionCard({ it, compact }: { it: LiveItemX; compact?: boolean }) {
+  const asked = it.status === 'asked'
+  return (
+    <div className={compact ? 'cc-card' : 'card'} style={compact ? { opacity: asked ? 0.6 : 1 } : { marginBottom: 10, boxShadow: 'none', background: '#fbfcfb', opacity: asked ? 0.6 : 1 }}>
+      <div style={{ fontWeight: 600, textDecoration: asked ? 'line-through' : 'none' }}>{it.question}{asked && <span className="badge completed" style={{ marginLeft: 8, textDecoration: 'none', display: 'inline-block' }}>asked</span>}</div>
+      <div className="row" style={{ margin: '6px 0', gap: 8 }}><DiffBadge d={it.difficulty} />{it.competency && <span className="muted small">{it.competency}</span>}</div>
+      {!compact && it.why && <div className="muted small">{it.why}</div>}
+      {it.sample_answer && <details style={{ marginTop: 6 }}><summary className="small">Expected answer</summary><div className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 4 }}>{it.sample_answer}</div></details>}
+    </div>
+  )
+}
+
+export function ListenButton({ cap, small }: { cap: ReturnType<typeof useLiveCapture>; small?: boolean }) {
+  const cls = small ? 'btn small ' : 'btn '
+  return (
+    <div className="row" style={{ gap: 8 }}>
+      {cap.listening
+        ? <button className={cls + 'danger'} onClick={cap.stopListening}>Stop</button>
+        : <button className={cls + 'primary'} disabled={cap.starting || cap.elsewhere} onClick={cap.startListening}>{cap.starting ? 'Starting…' : 'Start listening'}</button>}
+      {cap.mode && <span className={'badge ' + (cap.mode === 'dual' ? 'completed' : 'pending')} title={cap.mode === 'dual' ? 'Microphone = interviewer, shared call audio = candidate' : 'One microphone: the AI labels who is speaking'}>{cap.mode === 'dual' ? 'mic + call audio' : 'mic only · AI labels speakers'}</span>}
+    </div>
+  )
+}
+
 export function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useModelChoice> }) {
   const qc = useQueryClient()
   const [speaker, setSpeaker] = useState<Speaker>('candidate')
   const [text, setText] = useState('')
   const [auto, setAuto] = useState(true)
-  const { on, wsErr, thinking, elsewhere, startMic, shareCall, stopKind } = useLiveCapture(iv.id, { provider: choice.provider, model: choice.model, auto })
+  const cap = useLiveCapture(iv.id, { auto })
+  const { wsErr, thinking, elsewhere } = cap
   const chat = useRef<HTMLDivElement>(null)
   const refresh = () => qc.invalidateQueries({ queryKey: ['interview', iv.id] })
   const segs = iv.segments || []
   const cp = iv.copilot
   const sets = cp?.sets ?? []
   const cur = sets[sets.length - 1]
+  const curItems = ((cur?.items ?? []) as LiveItemX[]).filter(x => x.status !== 'stale')
   const level = cp?.level ?? iv.ats?.detected_level
   const add = useMutation({ mutationFn: () => api.addSegment(iv.id, { speaker, text }), onSuccess: () => { setText(''); refresh() } })
   const suggest = useMutation({ mutationFn: () => api.suggest(iv.id, { provider: choice.provider, model: choice.model }), onSuccess: () => qc.invalidateQueries({ queryKey: ['interview', iv.id] }) })
@@ -99,23 +128,15 @@ export function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof 
   }
   useEffect(() => { chat.current?.scrollTo({ top: chat.current.scrollHeight }) }, [segs.length, segs[segs.length - 1]?.text])
 
-  const stat = (v: boolean, label: string) => <span className={'badge ' + (v ? 'completed' : 'skipped')}>{v ? label : 'off'}</span>
-  const dual = on.mic || on.call
   return (
     <div className="grid g2">
       <div className="card">
         <div className="row"><h3 style={{ margin: 0 }}>Capture</h3><span className="spacer" />
           <button className="btn small" title="Small window to keep next to Teams/Zoom" onClick={() => window.open(`/interviews/${iv.id}/copilot`, `swarm-copilot-${iv.id}`, 'popup=yes,width=440,height=900')}>Open compact view</button></div>
         {elsewhere && <div className="warn-box" style={{ marginTop: 8 }}>Audio is being captured in another window (e.g. the compact view). This window only observes.</div>}
-        <div className="grid" style={{ gap: 8 }}>
-          <div className="row"><b>1. Your microphone</b> (interviewer)<span className="spacer" />{stat(on.mic, 'listening')}
-            <button className={'btn ' + (on.mic ? 'danger' : 'primary')} disabled={on.single || elsewhere} onClick={() => (on.mic ? stopKind('mic') : startMic('mic'))}>{on.mic ? 'Stop mic' : 'Start mic'}</button></div>
-          <div className="row"><b>2. Call audio</b> (candidate)<span className="spacer" />{stat(on.call, 'receiving')}
-            <button className={'btn ' + (on.call ? 'danger' : 'primary')} disabled={on.single || elsewhere} onClick={() => (on.call ? stopKind('call') : shareCall())}>{on.call ? 'Stop sharing' : 'Share call audio'}</button></div>
-          <div className="row"><span className="muted">Only one microphone?</span><span className="spacer" />{stat(on.single, 'listening')}
-            <button className={'btn ' + (on.single ? 'danger' : '')} disabled={dual || elsewhere} onClick={() => (on.single ? stopKind('single') : startMic('single'))}>{on.single ? 'Stop' : 'Single mic mode'}</button></div>
-        </div>
-        <div className="muted small" style={{ marginTop: 8 }}>Step 2: choose the Teams/Zoom/Meet tab or window (or the entire screen) and tick “Share audio”; the video is discarded. Use headphones so the candidate's voice does not leak into your mic. Single mic mode: the AI labels who is speaking; click a turn to flip it.</div>
+        <div style={{ marginTop: 8 }}><ListenButton cap={cap} /></div>
+        <div className="muted small" style={{ marginTop: 8 }}>One click captures your microphone (interviewer) and the Teams/Zoom/Meet audio (candidate): in the share dialog pick the call tab or the entire screen and tick “Share audio”; the video is discarded. If you cancel or no audio is shared, it listens with the microphone only and the AI labels who is speaking; click a turn to flip it. Use headphones so the candidate's voice does not leak into your mic.</div>
+        {cap.notice && <div className="warn-box" style={{ marginTop: 8 }}>{cap.notice}</div>}
         {wsErr && <div className="err" style={{ marginTop: 10 }}>{wsErr}</div>}
         <div className="row" style={{ margin: '12px 0 4px' }}><h3 style={{ margin: 0 }}>Transcript</h3><span className="spacer" />
           <select style={{ width: 130 }} value={speaker} onChange={e => setSpeaker(e.target.value as Speaker)}><option value="candidate">Candidate</option><option value="interviewer">Interviewer</option></select></div>
@@ -134,32 +155,25 @@ export function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof 
         <ErrorBox error={add.error || flip.error} />
       </div>
       <div className="card">
-        <div className="row"><h3 style={{ margin: 0 }}>Suggested follow-ups</h3>{level && <span className="badge pending">level: {level}</span>}<span className="spacer" /><ModelPicker choice={choice} />
+        <div className="row"><h3 style={{ margin: 0 }}>Suggested follow-ups</h3>{level && <span className="badge pending">level: {level}</span>}<span className="spacer" />
           <button className="btn primary" disabled={!choice.ready || suggest.isPending || thinking} onClick={() => suggest.mutate()}>{suggest.isPending || thinking ? 'Thinking…' : 'Refresh suggestions'}</button></div>
         <label className="row small muted" style={{ marginTop: 8, gap: 6 }}><input type="checkbox" style={{ width: 'auto' }} checked={auto} onChange={e => setAuto(e.target.checked)} />Suggest automatically when the candidate finishes an answer</label>
         <ErrorBox error={suggest.error} />
         <div style={{ marginTop: 12 }}>
-          {!cur ? <Empty>No suggestions yet. They appear after the candidate's first answer, or click Refresh.</Empty> : cur.items.map((it, i) => (
-            <div key={i} className="card" style={{ marginBottom: 10, boxShadow: 'none', background: '#fbfcfb' }}>
-              <div style={{ fontWeight: 600 }}>{it.question}</div>
-              <div className="row" style={{ margin: '6px 0', gap: 8 }}><DiffBadge d={it.difficulty} />{it.competency && <span className="muted small">{it.competency}</span>}</div>
-              {it.why && <div className="muted small">{it.why}</div>}
-              {it.sample_answer && <details style={{ marginTop: 6 }}><summary className="small">Expected answer</summary><div className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 4 }}>{it.sample_answer}</div></details>}
-            </div>
-          ))}
+          {curItems.length === 0 ? <Empty>No suggestions yet. They appear after the candidate's first answer, or click Refresh.</Empty> : curItems.map((it, i) => <SuggestionCard key={it.id ?? i} it={it} />)}
         </div>
         {sets.length > 1 && (
           <details style={{ marginTop: 8 }}><summary className="muted small">Earlier suggestions ({sets.length - 1})</summary>
             {sets.slice(0, -1).reverse().map(st => (
               <div key={st.id} style={{ margin: '8px 0', paddingLeft: 8, borderLeft: '2px solid #e4e9e6' }}>
-                {st.items.map((it, i) => <div key={i} className="small" style={{ marginBottom: 4 }}><DiffBadge d={it.difficulty} /> {it.question}</div>)}
+                {(st.items as LiveItemX[]).map((it, i) => <div key={i} className="small" style={{ marginBottom: 4, opacity: it.status === 'stale' ? 0.5 : 1, textDecoration: it.status === 'asked' ? 'line-through' : 'none' }}><DiffBadge d={it.difficulty} /> {it.question}{it.status === 'asked' && ' (asked)'}</div>)}
               </div>
             ))}
           </details>
         )}
         {(cp?.asked?.length ?? 0) > 0 && (
           <details style={{ marginTop: 8 }}><summary className="muted small">Questions asked so far ({cp!.asked.length})</summary>
-            <table style={{ marginTop: 6 }}><tbody>{cp!.asked.map(a => <tr key={a.key}><td className="small">{a.question}</td><td><DiffBadge d={a.difficulty} /></td><td className="small">{a.quality != null ? `${a.quality}/5` : '—'}</td></tr>)}</tbody></table>
+            <table style={{ marginTop: 6 }}><tbody>{cp!.asked.map(a => <tr key={a.key}><td className="small">{a.question}{(a as any).own_question && <span className="badge pending" style={{ marginLeft: 6 }}>own question</span>}</td><td><DiffBadge d={a.difficulty} /></td><td className="small">{a.quality != null ? `${a.quality}/5` : '—'}</td></tr>)}</tbody></table>
           </details>
         )}
       </div>
@@ -206,7 +220,6 @@ function RecordingTab({ iv, choice }: { iv: Interview; choice: ReturnType<typeof
         <p className="muted" style={{ marginTop: 0 }}>Audio or video (mp3, wav, m4a, webm, mp4, mov, ogg). It is converted to 16 kHz mono, split into 10 minute parts, transcribed, and speakers are labelled by an AI agent. Uploading again replaces the previous recording transcript.</p>
         <div className="row">
           <input type="file" ref={file} accept=".mp3,.wav,.m4a,.webm,.mp4,.mov,.ogg,.flac,.aac" style={{ width: 'auto' }} disabled={active} />
-          <ModelPicker choice={choice} />
           <button className="btn primary" disabled={active || up.isPending || !choice.ready} onClick={() => file.current?.files?.length ? up.mutate() : up.reset()}>{up.isPending ? 'Uploading…' : 'Upload and analyse'}</button>
         </div>
         <div className="muted small" style={{ marginTop: 6 }}>The model is used for speaker labelling. Speech engine comes from Settings.</div>
@@ -255,7 +268,6 @@ function RubricTab({ iv, choice }: { iv: Interview; choice: ReturnType<typeof us
   return (
     <div className="card">
       <div className="row"><h3 style={{ margin: 0 }}>Scoring rubric</h3>{iv.job!.rubric_is_default && !dirty && <span className="badge pending">default rubric</span>}<span className="spacer" />
-        <ModelPicker choice={choice} />
         <button className="btn" disabled={!choice.ready || sug.isPending} onClick={() => sug.mutate()}>{sug.isPending ? 'Suggesting…' : 'Suggest rubric from JD'}</button></div>
       <p className="muted small">Each competency is scored 1-5 against its level descriptors. Weights are percentages (normalised to 100 on save). The overall score is the weighted average, computed by the application.</p>
       <ErrorBox error={sug.error || save.error} />
@@ -342,7 +354,7 @@ function Evaluation({ iv, choice }: { iv: Interview; choice: ReturnType<typeof u
   return (
     <>
       <div className="card">
-        <div className="row"><ModelPicker choice={choice} /><button className="btn primary" disabled={!choice.ready || m.isPending || iv.status === 'evaluating'} onClick={() => m.mutate()}>{m.isPending || iv.status === 'evaluating' ? 'Evaluating…' : e ? 'Re-run evaluation' : 'Run evaluation'}</button><RunTokens id={runId ?? iv.run_ids?.[iv.run_ids.length - 1]} /></div>
+        <div className="row"><button className="btn primary" disabled={!choice.ready || m.isPending || iv.status === 'evaluating'} onClick={() => m.mutate()}>{m.isPending || iv.status === 'evaluating' ? 'Evaluating…' : e ? 'Re-run evaluation' : 'Run evaluation'}</button><RunTokens id={runId ?? iv.run_ids?.[iv.run_ids.length - 1]} /></div>
         <ErrorBox error={m.error} />
         {iv.evaluation_stale && <div className="warn-box" style={{ marginTop: 12 }}>The job description, skills or rubric changed after this evaluation. The previous result is kept below; re-run the evaluation to apply the changes.</div>}
         <div style={{ marginTop: 14 }}>

@@ -19,7 +19,7 @@ async function req<R = any>(method: string, path: string, body?: any, form = fal
   } catch {
     throw new ApiError(0, `Cannot reach the API at ${API_URL}. Is the backend running?`)
   }
-  if (res.status === 401 && !path.startsWith('/auth/login')) {
+  if (res.status === 401 && !path.startsWith('/auth/login') && !/\/(versions|usage)$/.test(path)) {
     setToken(null)
     if (!location.pathname.startsWith('/login')) location.href = '/login'
   }
@@ -56,7 +56,8 @@ export const api = {
   updateAgent: (id: string, b: Partial<T.Agent>) => put<T.Agent>(`/agents/${id}`, b),
   deleteAgent: (id: string) => del(`/agents/${id}`),
   publishAgent: (id: string) => post<T.Approval>(`/agents/${id}/publish`),
-  testAgent: (id: string, b: { input: any; provider: string; model: string }) => post<{ output: any; tokens: number; latency_ms: number }>(`/agents/${id}/test`, b),
+  testAgent: (id: string, b: { input: any; provider?: string; model?: string }) => post<{ output: any; tokens: number; latency_ms: number }>(`/agents/${id}/test`, b),
+  agentUsage: (id: string) => get<T.AgentUsage[]>(`/agents/${id}/usage`),
   agentVersions: (id: string) => get<any[]>(`/agents/${id}/versions`),
 
   swarms: () => get<T.Swarm[]>('/swarms'),
@@ -70,7 +71,7 @@ export const api = {
 
   runs: (f: { status?: string; swarm_id?: string } = {}) => get<T.Run[]>('/runs' + qs(f)),
   run: (id: string) => get<T.Run>(`/runs/${id}`),
-  startRun: (b: { swarm_id: string; input: any; provider: string; model: string }) => post<T.Run>('/runs', b),
+  startRun: (b: { swarm_id: string; input: any; provider?: string; model?: string }) => post<T.Run>('/runs', b),
   cancelRun: (id: string) => post<T.Run>(`/runs/${id}/cancel`),
   retryRun: (id: string) => post<T.Run>(`/runs/${id}/retry`),
 

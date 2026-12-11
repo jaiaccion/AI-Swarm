@@ -10,6 +10,7 @@ from app.api.deps import current_user, http_error, ws_user
 from app.core import audit
 from app.core.approvals import service as approvals
 from app.core.graph import graph
+from app.core.llm import gateway
 from app.core.mcp import manager
 from app.core.runtime import events, executor
 from app.db.base import SessionLocal
@@ -22,14 +23,15 @@ ws_router = APIRouter()
 class RunIn(BaseModel):
     swarm_id: str
     input: dict = {}
-    provider: str
+    provider: str | None = None
     model: str | None = None
 
 
 @router.post("/runs")
 async def create_run(body: RunIn, user=Depends(current_user)):
     try:
-        return await executor.start_run(body.swarm_id, body.input, body.provider, body.model, user["username"])
+        provider, model = await gateway.resolve_model(body.provider, body.model)
+        return await executor.start_run(body.swarm_id, body.input, provider, model, user["username"])
     except Exception as exc:  # noqa: BLE001
         raise http_error(exc)
 

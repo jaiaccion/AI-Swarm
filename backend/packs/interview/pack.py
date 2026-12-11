@@ -184,8 +184,21 @@ class InterviewIn(BaseModel):
 
 
 class LLMIn(BaseModel):
-    provider: str
+    provider: str | None = None   # optional: the global model (Settings) is used when omitted
     model: str | None = None
+
+
+async def _resolve(provider: str | None, model: str | None) -> tuple[str, str]:
+    """Explicit provider, else the global model. Unconfigured/unselected -> HTTP 400 with a clear message."""
+    try:
+        prov, mod = await gateway.resolve_model(provider or None, model or None)
+    except gateway.ProviderNotConfigured as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        raise http_error(exc)
+    if not gateway.is_configured(prov):
+        raise HTTPException(400, f"Provider '{prov}' is not configured")
+    return prov, mod
 
 
 @router.get("/interviews")
@@ -351,11 +364,12 @@ async def suggest_rubric(iid: str, body: LLMIn, user=Depends(current_user)):
     async with SessionLocal() as s:
         i = await _load(s, iid)
         job = await s.get(Job, i.job_id)
+    prov, mod = await _resolve(body.provider, body.model)
     try:
-        await gateway.check_budget(body.provider)
+        await gateway.check_budget(prov)
         out = await rec.run_pack_agent("rubric_builder", {"job": {"title": job.title, "description": job.description[:3800],
-                                                                   "skills": job.skills or []}}, {}, body.provider,
-                                       body.model, user["username"])
+                                                                   "skills": job.skills or []}}, {}, prov,
+                                       mod, user["username"])
         rubric = clean_rubric(out.get("competencies") or out.get("rubric") or [])
     except ValueError as exc:
         raise HTTPException(502, f"The model returned an unusable rubric: {exc}")
@@ -432,9 +446,10 @@ async def accuracy():
 async def _start(iid: str, swarm: str, body: LLMIn, user) -> dict:
     async with SessionLocal() as s:
         i = await _load(s, iid)
+    prov, mod = await _resolve(body.provider, body.model)
     try:
         run = await executor.start_run(swarm, {"interview_id": iid, "job_id": i.job_id, "candidate_id": i.candidate_id},
-                                       body.provider, body.model, user["username"])
+                                       prov, mod, user["username"])
     except Exception as exc:  # noqa: BLE001
         raise http_error(exc)
     async with SessionLocal() as s, s.begin():
@@ -572,10 +587,9 @@ async def suggest(iid: str, body: LLMIn, user=Depends(current_user)):
     """Manual 'Refresh suggestions': 2-3 adaptive follow-ups with difficulty, competency and expected answer."""
     async with SessionLocal() as s:
         await _load(s, iid)
-    if not gateway.is_configured(body.provider):
-        raise HTTPException(400, f"Provider '{body.provider}' is not configured")
+    prov, mod = await _resolve(body.provider, body.model)
     try:
-        res = await generate_live(iid, body.provider, body.model, user["username"], "manual")
+        res = await generate_live(iid, prov, mod, user["username"], "manual")
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -636,9 +650,7 @@ async def upload_recording(iid: str, file: UploadFile, provider: str = "", model
         raise HTTPException(409, "An evaluation is running; wait for it to finish")
     if rec.is_running(iid):
         raise HTTPException(409, "A recording is already being processed for this interview")
-    provider = provider or _default_provider()
-    if provider not in gateway.PROVIDERS or not gateway.is_configured(provider):
-        raise HTTPException(400, f"Provider '{provider}' is not configured (used for speaker labelling)")
+    provider, model = await _resolve(provider or None, model or None)  # used for speaker labelling
     path = rec.rec_dir(iid) / f"{new_id()}{ext}"
     limit, size = settings.max_recording_mb * 1024 * 1024, 0
     try:
@@ -656,7 +668,7 @@ async def upload_recording(iid: str, file: UploadFile, provider: str = "", model
         raise HTTPException(400, "The uploaded file is empty")
     state = await rec.set_state(iid, status="uploaded", stage="Queued", percent=2, filename=name, size=size, error=None,
                                 warnings=[], segments=0, duration_sec=None, started_at=utcnow().isoformat(), provider=provider)
-    rec.launch(iid, rec.process_recording(iid, path, name, provider, model or None, user["username"]))
+    rec.launch(iid, rec.process_recording(iid, path, name, provider, model, user["username"]))
     await audit.record(user["username"], "recording.uploaded", "interview", iid, {"file": name, "size": size})
     return state
 
@@ -678,18 +690,13 @@ async def relabel_recording(iid: str, body: LLMIn, user=Depends(current_user)):
         raise HTTPException(400, "No recording transcript to label")
     if rec.is_running(iid):
         raise HTTPException(409, "A recording is being processed")
-    if not gateway.is_configured(body.provider):
-        raise HTTPException(400, f"Provider '{body.provider}' is not configured")
+    prov, mod = await _resolve(body.provider, body.model)
     state = await rec.set_state(iid, status="labeling", stage="Labelling speakers", percent=72, error=None)
-    rec.launch(iid, rec.relabel(iid, body.provider, body.model, user["username"]))
+    rec.launch(iid, rec.relabel(iid, prov, mod, user["username"]))
     return state
 
 
 # ---------------------------------------------------------------- audio websocket
-def _default_provider() -> str:
-    return "groq" if gateway.is_configured("groq") else "gemini" if gateway.is_configured("gemini") else "ollama"
-
-
 TAGS = {1: "interviewer", 2: "candidate"}  # binary frame prefix byte; unprefixed frames (webm/ogg/wav/mp4) are legacy
 CHUNK_SEC = 4
 MERGE_GAP_SEC = 12      # same-speaker fragments closer than this are merged into one turn (dual-stream)
@@ -704,7 +711,8 @@ class LiveSession:
 
     def __init__(self, ws: WebSocket, iid: str):
         self.ws, self.iid = ws, iid
-        self.cfg = {"speaker": None, "provider": _default_provider(), "model": None, "mode": "auto", "auto": True}
+        self.cfg = {"speaker": None, "provider": None, "model": None, "mode": "auto", "auto": True}
+        self.q_pending = False              # an interviewer question was asked and not yet followed by a suggestion run
         self.queues: dict[str, asyncio.Queue] = {}
         self.tasks: list[asyncio.Task] = []
         self.inflight = 0
@@ -786,7 +794,24 @@ class LiveSession:
         if not labeled:
             self.unlabeled.append(seg_id)
         elif who == "interviewer":
-            await self.maybe_trigger("interviewer_started")
+            await self.note_interviewer(full)
+
+    async def note_interviewer(self, text: str) -> None:
+        """The interviewer said something: if it is a question, mark matching suggestions as asked right away
+        (no LLM call) and arm one forced follow-up run for when the candidate has answered it."""
+        if not live.is_question(text):
+            return
+        self.cand_words, self.q_pending = 0, True  # a new question starts a fresh answer
+        try:
+            async with SessionLocal() as s, s.begin():
+                i = await _load(s, self.iid)
+                cp, changes = live.mark_asked(i.copilot, text)
+                if changes:
+                    i.copilot = cp
+            if changes:
+                await self.send({"type": "item_status", "data": changes})
+        except Exception as exc:  # noqa: BLE001
+            log.info("mark asked skipped: %s", str(exc)[:120])
 
     # ---- single-mic speaker labelling (reuses the speaker_labeling agent on the latest segments)
     async def label_pending(self) -> None:
@@ -807,7 +832,7 @@ class LiveSession:
                 job, cand = await s.get(Job, i.job_id), await s.get(Candidate, i.candidate_id)
             out = await rec.run_pack_agent("speaker_labeling", {"job_title": job.title, "candidate_name": cand.name}, {
                 "segments": [{"i": k, "text": r.text[:400]} for k, r in enumerate(todo)], "previous": prev},
-                self.cfg["provider"], self.cfg["model"], "live-copilot")
+                *self.model(), "live-copilot")
             labels = {int(x["i"]): x["speaker"] for x in out.get("labels", []) if isinstance(x, dict)
                       and x.get("speaker") in ("interviewer", "candidate") and str(x.get("i", "")).lstrip("-").isdigit()}
             changes = []
@@ -819,18 +844,28 @@ class LiveSession:
                         changes.append({"id": row.id, "speaker": labels[k]})
             if changes:
                 await self.send({"type": "relabel", "data": changes})
+                for c in changes:
+                    r = next((x for x in todo if x.id == c["id"]), None)
+                    if c["speaker"] == "interviewer" and r is not None:
+                        await self.note_interviewer(r.text)
         except Exception as exc:  # noqa: BLE001
             log.info("live labelling skipped: %s", str(exc)[:120])
         finally:
             self.labeling, self.last_label = False, time.monotonic()
 
     # ---- automatic follow-up suggestions
+    def model(self) -> tuple[str, str | None]:
+        return self.cfg["provider"], self.cfg["model"]
+
     async def maybe_trigger(self, reason: str, force: bool = False) -> None:
-        if self.running or not self.cfg["auto"] and not force:
+        if self.running or (not self.cfg["auto"] and not force) or not self.cfg["provider"]:
             return
         now = time.monotonic()
         if not force:
-            if self.cand_words < MIN_ANSWER_WORDS or now - self.last_run < MIN_INTERVAL_SEC:
+            if self.cand_words < MIN_ANSWER_WORDS:
+                return
+            # once per interviewer question: the answer to a fresh question bypasses the rate limit
+            if now - self.last_run < (3 if self.q_pending else MIN_INTERVAL_SEC):
                 return
             if self.unlabeled or self.labeling:
                 return
@@ -842,7 +877,8 @@ class LiveSession:
     async def _suggest(self, reason: str) -> None:
         await self.send({"type": "status", "data": {"suggesting": True, "reason": reason}})
         try:
-            res = await generate_live(self.iid, self.cfg["provider"], self.cfg["model"], "live-copilot", reason)
+            self.q_pending = False
+            res = await generate_live(self.iid, *self.model(), "live-copilot", reason)
             self.cand_words = 0
             await self.send({"type": "suggestions", "data": [x["question"] for x in res["set"]["items"]], "set": res["set"],
                              "level": res.get("level")})
@@ -866,7 +902,7 @@ class LiveSession:
 
     def configure(self, msg: dict) -> None:
         for k in ("speaker", "provider", "model", "mode", "auto"):
-            if k in msg:
+            if k in msg and (k not in ("provider", "model") or msg[k]):  # empty provider/model keeps the global model
                 self.cfg[k] = msg[k]
         if self.cfg["speaker"] not in ("interviewer", "candidate"):
             self.cfg["speaker"] = None
@@ -916,7 +952,12 @@ async def ws_audio(ws: WebSocket, iid: str, token: str | None = None):
             await ws.close(code=4404)
             return
     await ws.accept()
-    await LiveSession(ws, iid).run()
+    sess = LiveSession(ws, iid)
+    try:  # the global model (Settings) is resolved once at connection start
+        sess.cfg["provider"], sess.cfg["model"] = await gateway.resolve_model(None, None)
+    except Exception as exc:  # noqa: BLE001
+        await sess.send({"type": "error", "data": f"{exc}. Transcription works, but suggestions are disabled."})
+    await sess.run()
 
 
 # ---------------------------------------------------------------- run hooks

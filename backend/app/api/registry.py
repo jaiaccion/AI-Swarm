@@ -9,6 +9,7 @@ from sqlalchemy import delete, select
 from app.api.deps import current_user, http_error
 from app.core import audit, packs
 from app.core.approvals import service as approvals
+from app.core.llm import gateway
 from app.core.graph import graph
 from app.core.runtime import agent_runner, definition
 from app.db.base import SessionLocal, utcnow
@@ -112,7 +113,7 @@ async def publish_agent(aid: str, user=Depends(current_user)):
 
 class TestIn(BaseModel):
     input: dict = {}
-    provider: str
+    provider: str | None = None
     model: str | None = None
 
 
@@ -122,17 +123,18 @@ async def test_agent(aid: str, body: TestIn, user=Depends(current_user)):
         a = (await _get(s, Agent, aid)).as_dict()
     t0 = time.monotonic()
     try:
+        provider, model = await gateway.resolve_model(body.provider, body.model)
         out, tokens, calls = await agent_runner.execute(
-            a, {"input": body.input, "outputs": {}, "last": {}}, provider=body.provider, model=body.model,
+            a, {"input": body.input, "outputs": {}, "last": {}}, provider=provider, model=model,
             actor=user["username"])
     except Exception as exc:  # noqa: BLE001
         raise http_error(exc)
-    await audit.record(user["username"], "agent.tested", "agent", a["id"], {"provider": body.provider, "tokens": tokens})
+    await audit.record(user["username"], "agent.tested", "agent", a["id"], {"provider": provider, "tokens": tokens})
     return {"output": out, "tokens": tokens, "latency_ms": int((time.monotonic() - t0) * 1000)}
 
 
 def _versions(rows):
-    return [{"id": r.id, "version": r.version, "status": r.status, "created_at": r.created_at.isoformat(),
+    return [{"id": r.id, "version": r.version, "status": r.status, "created_at": r.created_at.isoformat() if r.created_at else None,
              "snapshot": r.snapshot} for r in rows]
 
 
@@ -143,6 +145,24 @@ async def agent_versions(aid: str):
         rows = (await s.execute(select(AgentVersion).where(AgentVersion.agent_id == a.id)
                                 .order_by(AgentVersion.version.desc()))).scalars()
         return _versions(rows)
+
+
+@router.get("/agents/{aid}/usage")
+async def agent_usage(aid: str):
+    async with SessionLocal() as s:
+        a = await _get(s, Agent, aid)
+        swarms = (await s.execute(select(Swarm).order_by(Swarm.name))).scalars().all()
+    out = []
+    for sw in swarms:
+        d = sw.definition or {}
+        nodes = d.get("nodes", [])
+        if not any((n.get("agent_key") or n.get("agent")) == a.key for n in nodes):
+            continue
+        out.append({"swarm_id": sw.id, "name": sw.name, "key": sw.key, "status": sw.status,
+                    "nodes": [{"id": n.get("id"), "type": n.get("type"), "agent": n.get("agent_key") or n.get("agent"),
+                               "label": n.get("label") or n.get("id")} for n in nodes],
+                    "edges": [{"source": e.get("source"), "target": e.get("target")} for e in d.get("edges", [])]})
+    return out
 
 
 # ------------------------------------------------------------------ swarms

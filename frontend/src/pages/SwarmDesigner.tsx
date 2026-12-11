@@ -1,9 +1,10 @@
 import { DragEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Background, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, addEdge, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge, type Node, type NodeProps } from '@xyflow/react'
+import { useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
 import type { NodeType, Swarm } from '../api/types'
-import { Badge, Empty, ErrorBox, PageHead, fmt, parseJson } from '../components/ui'
+import { Badge, Empty, ErrorBox, Modal, ModelPicker, PageHead, fmt, parseJson, useModelChoice } from '../components/ui'
 
 const TYPES: NodeType[] = ['moderator', 'approval', 'parallel', 'join', 'async', 'condition']
 
@@ -39,6 +40,8 @@ function Designer() {
   const [cfg, setCfg] = useState('{}')
   const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null)
   const idc = useRef(1)
+  const [help, setHelp] = useState(false)
+  const [runOpen, setRunOpen] = useState(false)
   const versions = useQuery({ queryKey: ['swarm-versions', sel], queryFn: () => api.swarmVersions(sel), enabled: sel !== 'new' })
 
   useEffect(() => {
@@ -100,10 +103,29 @@ function Designer() {
         </select>
         <button className="btn" onClick={() => validate.mutate()}>Validate</button>
         <button className="btn primary" onClick={() => save.mutate()}>Save</button>
+        <button className="btn" disabled={sel === 'new'} onClick={() => setRunOpen(true)}>Run now</button>
         <button className="btn lime" disabled={sel === 'new' || curSwarm?.status === 'pending_approval'} onClick={() => publish.mutate()}>Publish</button>
       </PageHead>
       <ErrorBox error={swarms.error || save.error || validate.error || publish.error} />
       {msg && <div className={msg.ok ? 'ok-box' : 'err'}>{msg.t}</div>}
+      <div className="card" style={{ marginBottom: 12, padding: 12 }}>
+        <div className="row"><b>What is a swarm?</b><span className="spacer" /><button className="btn ghost small" onClick={() => setHelp(!help)}>{help ? 'Hide' : 'Show'}</button></div>
+        {help && (
+          <div className="small" style={{ marginTop: 8, lineHeight: 1.6 }}>
+            A swarm is a workflow made of agents. Each box is a step; arrows say what runs next. Drag agents and gates from the left onto the canvas, connect them, then Save.
+            <ul style={{ margin: '6px 0 0 18px' }}>
+              <li><b>Agent</b> - an AI worker that does one job and passes its result on.</li>
+              <li><b>Moderator</b> - reviews or arbitrates between other agents.</li>
+              <li><b>Approval</b> - pauses for a human to approve before continuing.</li>
+              <li><b>Parallel / Join</b> - run branches at the same time, then wait for all to finish.</li>
+              <li><b>Async</b> - start a step without waiting for it.</li>
+              <li><b>Condition</b> - choose a path; double-click an arrow to set its condition.</li>
+            </ul>
+            Use Validate to check it, Run now to try it, and Publish to request approval.
+          </div>
+        )}
+      </div>
+      {runOpen && <RunNow swarmId={sel} onClose={() => setRunOpen(false)} />}
       <div className="row" style={{ marginBottom: 12 }}>
         <input style={{ width: 220 }} placeholder="Name" value={meta.name} onChange={e => setMeta({ ...meta, name: e.target.value })} />
         <input style={{ width: 180 }} placeholder="key" value={meta.key} onChange={e => setMeta({ ...meta, key: e.target.value })} />
@@ -155,6 +177,22 @@ function Designer() {
         </div>
       </div>
     </>
+  )
+}
+
+function RunNow({ swarmId, onClose }: { swarmId: string; onClose: () => void }) {
+  const nav = useNavigate()
+  const choice = useModelChoice()
+  const [input, setInput] = useState('{\n  \n}'); const [perr, setPerr] = useState('')
+  const m = useMutation({ mutationFn: (i: any) => api.startRun({ swarm_id: swarmId, input: i }), onSuccess: r => { nav(`/runs/${r.id}`); onClose() } })
+  const go = () => { const p = parseJson(input); if (!p.ok) return setPerr(p.error); setPerr(''); m.mutate(p.v) }
+  return (
+    <Modal title="Run swarm now" onClose={onClose}>
+      <ModelPicker choice={choice} />
+      <label className="f">Input (JSON)</label><textarea rows={8} value={input} onChange={e => setInput(e.target.value)} />
+      {perr && <div className="err" style={{ marginTop: 8 }}>{perr}</div>}<ErrorBox error={m.error} />
+      <button className="btn primary" style={{ marginTop: 14 }} onClick={go} disabled={m.isPending || !choice.ready}>{m.isPending ? 'Starting…' : 'Run'}</button>
+    </Modal>
   )
 }
 

@@ -11,7 +11,7 @@ function StartModal({ onClose }: { onClose: () => void }) {
   const choice = useModelChoice()
   const [sw, setSw] = useState(''); const [input, setInput] = useState('{\n  \n}'); const [perr, setPerr] = useState('')
   const m = useMutation({
-    mutationFn: (i: any) => api.startRun({ swarm_id: sw || swarms.data![0].id, input: i, provider: choice.provider, model: choice.model }),
+    mutationFn: (i: any) => api.startRun({ swarm_id: sw || swarms.data![0].id, input: i }),
     onSuccess: r => { qc.invalidateQueries({ queryKey: ['runs'] }); nav(`/runs/${r.id}`); onClose() },
   })
   const go = () => { const p = parseJson(input); if (!p.ok) return setPerr(p.error); setPerr(''); m.mutate(p.v) }
@@ -19,7 +19,7 @@ function StartModal({ onClose }: { onClose: () => void }) {
     <Modal title="Start run" onClose={onClose}>
       <label className="f">Swarm</label>
       <select value={sw} onChange={e => setSw(e.target.value)}>{swarms.data?.map(s => <option key={s.id} value={s.id}>{s.name} ({s.status})</option>)}</select>
-      <label className="f">Provider / model</label><ModelPicker choice={choice} />
+      <div style={{ marginTop: 10 }}><ModelPicker choice={choice} /></div>
       <label className="f">Input (JSON)</label><textarea rows={8} value={input} onChange={e => setInput(e.target.value)} />
       {perr && <div className="err" style={{ marginTop: 8 }}>{perr}</div>}<ErrorBox error={m.error || swarms.error} />
       <button className="btn primary" style={{ marginTop: 14 }} onClick={go} disabled={m.isPending || !choice.ready || !swarms.data?.length}>Start</button>

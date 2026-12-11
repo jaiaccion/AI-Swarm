@@ -116,3 +116,27 @@ def test_compact_turns_for_eval_respects_budget_and_keeps_all_turns():
     assert all(t["difficulty"] == "hard" and "[...]" in t["answer"] for t in out)
     short = live.compact_turns_for_eval([{"i": 0, "question": "q", "answer": "short answer", "time": "0"}], 16000)
     assert short[0]["answer"] == "short answer"
+
+
+def test_own_question_context_and_stale_marking():
+    segs = [{"speaker": "interviewer", "text": "How does Kafka guarantee ordering?", "time": "00:01"},
+            {"speaker": "candidate", "text": "Within a partition, by offset.", "time": "00:05"},
+            {"speaker": "interviewer", "text": "Tell me about a time you debugged a production outage.", "time": "00:30"},
+            {"speaker": "candidate", "text": "Once our consumer lagged badly because of a rebalance storm.", "time": "00:40"}]
+    cp = {"sets": [{"id": "s1", "items": [{"id": "a", "question": "How does Kafka guarantee ordering in a topic?", "status": "new"},
+                                          {"id": "b", "question": "Explain consumer groups", "status": "new"}]}]}
+    ctx = live.assemble_context({"title": "Dev", "description": "x", "skills": []}, "A", None, cp, segs)
+    assert ctx["current"]["own_question"] and "outage" in ctx["current"]["question"] and ctx["current"]["answered"]
+    assert {x["id"] for x in ctx["unasked"]} == {"a", "b"} or {x["id"] for x in ctx["unasked"]} == {"b"}
+    out = {"suggestions": [{"question": "What did you change afterwards?", "id": "n"}],
+           "last_answer": {"difficulty": "medium", "quality": 4, "note": "ok", "competency": "x"}, "meta": ctx["meta"]}
+    new, st = live.apply_result(cp, out, "pause", "2026-01-01T00:00:00", "s2")
+    assert new["sets"][0]["items"][1]["status"] == "stale"
+    assert new["asked"][-1]["own_question"] is True and new["asked"][-1]["quality"] == 4
+
+
+def test_mark_asked_and_is_question():
+    assert live.is_question("Walk me through your last project") and not live.is_question("Okay, thanks.")
+    cp = {"sets": [{"id": "s1", "items": [{"id": "a", "question": "How does Kafka guarantee ordering?"}]}]}
+    new, ch = live.mark_asked(cp, "so how does kafka guarantee ordering in a topic")
+    assert ch and new["sets"][0]["items"][0]["status"] == "asked"

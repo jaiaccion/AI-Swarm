@@ -3,12 +3,14 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api, setToken } from '../api/client'
 import { Icon } from './icons'
+import ErrorBoundary from './ErrorBoundary'
+import ModelGate from './ModelGate'
 
 const groups: { label: string; items: [string, string, string][] }[] = [
   { label: 'Overview', items: [['/', 'Dashboard', 'dashboard']] },
   { label: 'Build', items: [['/agents', 'Agent Studio', 'agent'], ['/swarms', 'Swarm Designer', 'swarm']] },
   { label: 'Operate', items: [['/runs', 'Run Console', 'run'], ['/interviews', 'Interviews', 'interview'], ['/approvals', 'Approvals', 'approval']] },
-  { label: 'Govern', items: [['/audit', 'Audit', 'audit'], ['/graph', 'Knowledge Graph', 'graph']] },
+  { label: 'Govern', items: [['/audit', 'Audit', 'audit']] },
   { label: 'Platform', items: [['/integrations', 'Integrations', 'plug'], ['/settings', 'Settings', 'settings']] },
 ]
 
@@ -52,7 +54,8 @@ export default function Layout() {
             {menu && <div className="menu"><div className="muted small" style={{ padding: '6px 11px' }}>{me.data?.roles?.join(', ')}</div><button onClick={logout}>Log out</button></div>}
           </div>
         </header>
-        <main className="main"><Outlet /></main>
+        <main className="main"><ErrorBoundary key={loc.pathname}><Outlet /></ErrorBoundary></main>
+        <ModelGate />
       </div>
     </>
   )
