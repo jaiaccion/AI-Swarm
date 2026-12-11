@@ -34,7 +34,7 @@ def decode_audio(data: bytes):
     return np.concatenate(pieces).astype(np.float32) / 32768.0 if pieces else np.zeros(0, dtype=np.float32)
 
 
-def transcribe_local(data: bytes, model_name: str) -> list[dict]:
+def transcribe_local(data: bytes, model_name: str, language: str | None = "en") -> list[dict]:
     global _model
     with _lock:
         if _model is None:
@@ -43,5 +43,6 @@ def transcribe_local(data: bytes, model_name: str) -> list[dict]:
     audio = decode_audio(data)
     if audio.size < 0.3 * SAMPLE_RATE:
         return []
-    segs, _ = _model.transcribe(audio, vad_filter=True, condition_on_previous_text=False)
+    segs, _ = _model.transcribe(audio, vad_filter=True, condition_on_previous_text=False,
+                                language=language or None)
     return [{"start": s.start, "text": s.text.strip()} for s in segs if s.text.strip()]

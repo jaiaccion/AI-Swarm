@@ -31,7 +31,8 @@ async def transcribe(audio_b64: str, mime: str = "audio/webm") -> dict:
                else "mp3" if "mpeg" in mime or "mp3" in mime else "webm")
         async with httpx.AsyncClient(timeout=180) as c:
             r = await c.post(GROQ_STT, headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                             data={"model": "whisper-large-v3", "response_format": "verbose_json"},
+                             data={"model": "whisper-large-v3", "response_format": "verbose_json",
+                                   **({"language": settings.whisper_language} if settings.whisper_language else {})},
                              files={"file": (f"chunk.{ext}", data, mime)})
         if r.status_code >= 400:
             return {"error": f"Groq transcription failed ({r.status_code}): {r.text[:160]}"}
@@ -40,7 +41,7 @@ async def transcribe(audio_b64: str, mime: str = "audio/webm") -> dict:
         return {"engine": "groq", "text": (j.get("text") or "").strip(), "segments": segs}
     try:
         from packs.interview.mcp_servers.stt import transcribe_local
-        segs = await asyncio.to_thread(transcribe_local, data, settings.whisper_model)
+        segs = await asyncio.to_thread(transcribe_local, data, settings.whisper_model, settings.whisper_language or None)
     except ImportError:
         return {"error": "Local speech engine not installed (pip install -r requirements-ml.txt) - use Groq in Settings"}
     except Exception as exc:  # noqa: BLE001

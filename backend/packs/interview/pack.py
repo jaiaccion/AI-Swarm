@@ -699,7 +699,9 @@ async def relabel_recording(iid: str, body: LLMIn, user=Depends(current_user)):
 # ---------------------------------------------------------------- audio websocket
 TAGS = {1: "interviewer", 2: "candidate"}  # binary frame prefix byte; unprefixed frames (webm/ogg/wav/mp4) are legacy
 CHUNK_SEC = 4
-MERGE_GAP_SEC = 12      # same-speaker fragments closer than this are merged into one turn (dual-stream)
+MERGE_GAP_SEC = CHUNK_SEC + 1.5   # chunk starts further apart than this = a silent chunk between: new turn
+CALL_SILENT_SEC = 10    # call stream quiet this long: mic segments are left to the LLM labeller
+ECHO_WINDOW_SEC = 8
 IDLE_SEC = 3.5          # no new candidate text for this long = the answer is over
 MIN_INTERVAL_SEC = 12   # minimum time between automatic LLM suggestion runs
 MIN_ANSWER_WORDS = 6
@@ -722,6 +724,9 @@ class LiveSession:
         self.last_run, self.running = 0.0, False
         self.unlabeled: list[str] = []
         self.labeling, self.last_label = False, 0.0
+        self.unl_since = 0.0
+        self.call_texts: list[tuple[float, str]] = []   # (epoch, text) of call-stream (candidate) chunks
+        self.last_call = 0.0
 
     async def send(self, msg: dict) -> None:
         try:
@@ -764,19 +769,35 @@ class LiveSession:
         if live.is_noise(text, self.last_text.get(who_key)):
             return
         self.last_text[who_key] = text
-        who = tag or self.cfg["speaker"] or ("interviewer" if text.rstrip().endswith("?") else "candidate")
-        await self.store(who, text, recv - timedelta(seconds=CHUNK_SEC), merge=bool(tag or self.cfg["speaker"]),
-                         labeled=bool(tag or self.cfg["speaker"]))
+        at = recv - timedelta(seconds=CHUNK_SEC)
+        epoch = at.timestamp()
+        labeled = bool(tag or self.cfg["speaker"])
+        if tag == "candidate":  # call stream: always the candidate
+            self.last_call = time.monotonic()
+            self.call_texts = [x for x in self.call_texts if epoch - x[0] < 60][-30:] + [(epoch, text)]
+            await self.store("candidate", text, at, stream="call", labeled=True)
+            return
+        if tag == "interviewer":  # mic in dual mode
+            if live.is_echo(text, self.call_texts, epoch, ECHO_WINDOW_SEC):
+                return  # candidate voice leaking from the speakers into the mic
+            labeled = time.monotonic() - self.last_call < CALL_SILENT_SEC  # call silent -> let the LLM decide
+        pieces = live.split_by_role(text) or [text]
+        for k, piece in enumerate(pieces):
+            who = self.cfg["speaker"] if self.cfg["speaker"] else ("interviewer" if (tag or live.is_question(piece)) else "candidate")
+            if tag == "interviewer" and labeled:
+                who = "interviewer"
+            await self.store(who, piece, at + timedelta(milliseconds=k), stream=who_key, labeled=labeled, merge=(k == 0))
 
-    async def store(self, who: str, text: str, ts, merge: bool, labeled: bool) -> None:
+    async def store(self, who: str, text: str, ts, stream: str, labeled: bool, merge: bool = True) -> None:
         merged = False
         async with SessionLocal() as s, s.begin():
             i = await _load(s, self.iid)
             last = (await s.execute(select(TranscriptSegment).where(TranscriptSegment.interview_id == self.iid)
                                     .order_by(TranscriptSegment.ts.desc(), TranscriptSegment.idx.desc()).limit(1))).scalar()
             t = self.tail
-            if (merge and last and t and t["id"] == last.id and last.speaker == who and last.source == "live"
-                    and (ts - t["at"]).total_seconds() <= MERGE_GAP_SEC):
+            if (merge and last and t and t["id"] == last.id and last.source == "live"
+                    and (not labeled or last.speaker == who)
+                    and live.should_merge(t["stream"] == stream, (ts - t["at"]).total_seconds(), last.text, MERGE_GAP_SEC)):
                 last.text = f"{last.text} {text}"
                 seg, merged = last, True
             else:
@@ -786,13 +807,15 @@ class LiveSession:
             if i.status in ("scheduled", "screened"):
                 i.status = "live"
             seg_id, full, seg_ts = seg.id, seg.text, seg.ts.isoformat()
-        self.tail = {"id": seg_id, "speaker": who, "at": ts}
+        self.tail = {"id": seg_id, "speaker": who, "at": ts, "stream": stream}
         await self.send({"type": "segment", "data": {"id": seg_id, "speaker": who, "text": full, "ts": seg_ts,
                                                       "merged": merged, "source": "live"}})
         if who == "candidate":
             self.last_cand, self.cand_words = time.monotonic(), self.cand_words + len(text.split())
         if not labeled:
-            self.unlabeled.append(seg_id)
+            if seg_id not in self.unlabeled:
+                self.unlabeled.append(seg_id)
+            self.unl_since = self.unl_since or time.monotonic()
         elif who == "interviewer":
             await self.note_interviewer(full)
 
@@ -815,18 +838,17 @@ class LiveSession:
 
     # ---- single-mic speaker labelling (reuses the speaker_labeling agent on the latest segments)
     async def label_pending(self) -> None:
-        ids, self.unlabeled = self.unlabeled[-8:], []
-        self.unlabeled = []
+        ids, self.unlabeled, self.unl_since = self.unlabeled[-10:], [], 0.0
         self.labeling = True
         try:
             async with SessionLocal() as s:
                 rows = (await s.execute(select(TranscriptSegment).where(TranscriptSegment.interview_id == self.iid)
-                                        .order_by(TranscriptSegment.ts.desc(), TranscriptSegment.idx.desc()).limit(14))).scalars().all()
+                                        .order_by(TranscriptSegment.ts.desc(), TranscriptSegment.idx.desc()).limit(26))).scalars().all()
             rows.reverse()
             todo = [r for r in rows if r.id in ids]
             if not todo:
                 return
-            prev = [{"speaker": r.speaker, "text": r.text[:200]} for r in rows if r.id not in ids][-4:]
+            prev = [{"speaker": r.speaker, "text": r.text[:240]} for r in rows if r.id not in ids][-12:]
             async with SessionLocal() as s:
                 i = await s.get(Interview, self.iid)
                 job, cand = await s.get(Job, i.job_id), await s.get(Candidate, i.candidate_id)
@@ -844,10 +866,10 @@ class LiveSession:
                         changes.append({"id": row.id, "speaker": labels[k]})
             if changes:
                 await self.send({"type": "relabel", "data": changes})
-                for c in changes:
-                    r = next((x for x in todo if x.id == c["id"]), None)
-                    if c["speaker"] == "interviewer" and r is not None:
-                        await self.note_interviewer(r.text)
+            final = {r.id: r.speaker for r in todo} | {c["id"]: c["speaker"] for c in changes}
+            for r in todo:
+                if final.get(r.id) == "interviewer":
+                    await self.note_interviewer(r.text)
         except Exception as exc:  # noqa: BLE001
             log.info("live labelling skipped: %s", str(exc)[:120])
         finally:
@@ -893,7 +915,7 @@ class LiveSession:
         while True:
             await asyncio.sleep(1)
             try:
-                if self.unlabeled and not self.labeling and (len(self.unlabeled) >= 3 or time.monotonic() - self.last_label > 8):
+                if self.unlabeled and not self.labeling and (not self.inflight or time.monotonic() - self.unl_since >= 3):
                     self.labeling = True
                     self.tasks.append(asyncio.create_task(self.label_pending()))
                 await self.maybe_trigger("pause")

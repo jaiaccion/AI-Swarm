@@ -26,7 +26,7 @@ export function useLiveCapture(ivId: string, cfgNow: { auto: boolean }) {
   const cfg = useRef(cfgNow)
   cfg.current = cfgNow
   const lockKey = LOCK_PREFIX + ivId
-  const refresh = () => { const n = Date.now(); if (n - lastRefresh.current > 500) { lastRefresh.current = n; qc.invalidateQueries({ queryKey: ['interview', ivId] }) } }
+  const refresh = () => { const n = Date.now(); if (n - lastRefresh.current > 500) { lastRefresh.current = n; qc.invalidateQueries({ queryKey: ['interview', ivId] }) } else setTimeout(() => qc.invalidateQueries({ queryKey: ['interview', ivId] }), 600) }  // trailing refresh so a quick relabel is never missed
   const capturing = on.mic || on.call || on.single
 
   // heartbeat while capturing here; watch for a heartbeat from another window otherwise

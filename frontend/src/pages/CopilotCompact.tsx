@@ -23,10 +23,11 @@ export default function CopilotCompact({ id }: { id: string }) {
   if (q.isLoading) return <Loading />
   if (!iv) return <div className="cc-wrap"><ErrorBox error={q.error} /></div>
 
-  const turns: { speaker: string; text: string }[] = []
+  const secs = (t: string) => { const [m, x] = (t || '0:0').split(':'); return (+m || 0) * 60 + (+x || 0) }
+  const turns: { speaker: string; text: string; last: number }[] = []
   for (const s of segs) {
-    const t = turns[turns.length - 1]
-    if (t && t.speaker === s.speaker) t.text += ' ' + s.text; else turns.push({ speaker: s.speaker, text: s.text })
+    const t = turns[turns.length - 1], at = secs(s.time)
+    if (t && t.speaker === s.speaker && at - t.last <= 3) { t.text += ' ' + s.text; t.last = at } else turns.push({ speaker: s.speaker, text: s.text, last: at })
   }
   const items = (((iv.copilot?.sets ?? []).slice(-1)[0]?.items ?? []) as LiveItemX[]).filter(x => x.status !== 'stale').slice(0, 3)
   return (

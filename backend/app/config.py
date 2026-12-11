@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash"
     speech_engine: str = "local"
     whisper_model: str = "base"
+    whisper_language: str = "en"  # "" = auto-detect
     groq_daily_token_budget: int = 500000
     gemini_daily_token_budget: int = 1000000
 

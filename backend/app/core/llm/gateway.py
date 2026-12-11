@@ -1,5 +1,6 @@
 """LLM gateway: provider adapters (Groq, Gemini, Ollama), token metering, daily budgets."""
 import asyncio
+import logging
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -12,6 +13,7 @@ from app.core import audit
 from app.db.base import SessionLocal, utcnow
 from app.models import LLMUsage, SettingKV
 
+log = logging.getLogger("llm")
 PROVIDERS = ("groq", "gemini", "ollama", "anthropic", "openai")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -93,14 +95,14 @@ async def check_budget(provider: str) -> None:
 def _retry_wait(r, attempt: int) -> float:
     import re
     try:
-        return min(float(r.headers["retry-after"]) + 0.5, 30)
+        return min(float(r.headers["retry-after"]) + 0.5, 10)
     except (KeyError, ValueError):
         pass
     m = re.search(r"try again in ([\d.]+)s", r.text)
-    return min(float(m[1]) + 0.5, 30) if m else 2 * (attempt + 1)
+    return min(float(m[1]) + 0.5, 10) if m else 2 * (attempt + 1)
 
 
-async def _post(url, *, headers=None, json=None, retries=4):
+async def _post(url, *, headers=None, json=None, retries=2):
     last = None
     for attempt in range(retries + 1):
         try:
@@ -185,6 +187,16 @@ async def _ollama(model, system, user, json_mode, temperature, max_tokens):
 _ADAPTERS = {"groq": _groq, "gemini": _gemini, "ollama": _ollama, "anthropic": _anthropic, "openai": _openai}
 
 
+async def _local_fallback() -> str | None:
+    tags = await _ollama_tags()
+    if not tags:
+        return None
+    for want in ("qwen2.5", "llama3.2"):
+        if any(t == want or t.split(":")[0] == want for t in tags):
+            return want
+    return None
+
+
 async def chat(provider: str, model: str | None, system: str, user: str, *, json_mode: bool = False,
                temperature: float = 0.1, max_tokens: int = 2000, run_id: str | None = None,
                step_id: str | None = None, agent: str | None = None, actor: str = "system") -> LLMResult:
@@ -193,10 +205,22 @@ async def chat(provider: str, model: str | None, system: str, user: str, *, json
         raise LLMError(f"Unknown provider '{provider}'")
     if not is_configured(provider):
         raise ProviderNotConfigured(f"Provider '{provider}' is not configured (missing API key in .env)")
-    await check_budget(provider)
     model = model or default_model(provider)
     t0 = time.monotonic()
-    text, pt, ct = await _ADAPTERS[provider](model, system, user, json_mode, temperature, max_tokens)
+    try:
+        await check_budget(provider)
+        text, pt, ct = await _ADAPTERS[provider](model, system, user, json_mode, temperature, max_tokens)
+    except LLMError as exc:
+        # rate limit / daily budget on a cloud model: fall back to a local Ollama model so work keeps going
+        if provider == "ollama" or not (isinstance(exc, BudgetExceeded) or "429" in str(exc)):
+            raise
+        fb = await _local_fallback()
+        if not fb:
+            raise
+        log.warning("%s rate-limited (%s); falling back to local %s", provider, str(exc)[:60], fb)
+        await audit.record(actor, "llm.fallback", "llm", run_id, {"from": provider, "to": f"ollama/{fb}", "agent": agent})
+        provider, model = "ollama", fb
+        text, pt, ct = await _ADAPTERS[provider](model, system, user, json_mode, temperature, max_tokens)
     if not pt and not ct:  # provider gave no usage: estimate
         pt, ct = (len(system) + len(user)) // 4, len(text) // 4
     res = LLMResult(text, pt, ct, pt + ct, provider, model, int((time.monotonic() - t0) * 1000))

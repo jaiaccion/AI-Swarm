@@ -140,3 +140,34 @@ def test_mark_asked_and_is_question():
     cp = {"sets": [{"id": "s1", "items": [{"id": "a", "question": "How does Kafka guarantee ordering?"}]}]}
     new, ch = live.mark_asked(cp, "so how does kafka guarantee ordering in a topic")
     assert ch and new["sets"][0]["items"][0]["status"] == "asked"
+
+
+def test_hallucinations_and_non_english_noise():
+    from packs.interview import live
+    for t in ["E aí Tchau", "Obrigado.", "Thank you for watching!", "you", "Bye", "Subtitles by the Amara.org community", "ありがとう", "Привет"]:
+        assert live.is_noise(t), t
+    assert not live.is_noise("I have five years of experience with Python")
+
+
+def test_split_by_role_and_sentences():
+    from packs.interview import live
+    assert live.split_sentences("Okay great. Can you tell me about yourself? I am a developer.") == ["Okay great.", "Can you tell me about yourself?", "I am a developer."]
+    parts = live.split_by_role("Can you tell me about yourself? I am a developer with 5 years of experience.")
+    assert parts == ["Can you tell me about yourself?", "I am a developer with 5 years of experience."]
+    assert len(live.split_by_role("I worked on APIs. I also wrote tests.")) == 1
+
+
+def test_should_merge_rule():
+    from packs.interview import live
+    assert live.should_merge(True, 4.0, "I worked on", 5.5)
+    assert not live.should_merge(True, 8.0, "I worked on", 5.5)
+    assert not live.should_merge(False, 4.0, "I worked on", 5.5)
+    assert not live.should_merge(True, 4.0, "What is your name?", 5.5)
+
+
+def test_is_echo():
+    from packs.interview import live
+    call = [(100.0, "I have five years of experience with python and django")]
+    assert live.is_echo("have five years of experience with python and django", call, 104.0)
+    assert not live.is_echo("have five years of experience with python and django", call, 120.0)
+    assert not live.is_echo("what is your biggest weakness", call, 101.0)

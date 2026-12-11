@@ -6,6 +6,7 @@ import difflib
 import hashlib
 import json
 import re
+import unicodedata
 from datetime import timedelta
 
 from packs.interview.mcp_servers._common import default_rubric, norm, stamp
@@ -18,22 +19,71 @@ HALLUCINATIONS = {
     "thank you", "thanks", "thank you very much", "thanks for watching", "thank you for watching", "you", "bye",
     "bye bye", "goodbye", "please subscribe", "subtitles by the amara org community", "okay", "ok", "so", "uh", "um",
     "hmm", "mm hmm", "the end", "i m sorry", "thank you so much",
+    "e ai", "e ai tchau", "tchau", "obrigado", "obrigada", "muito obrigado", "ate a proxima", "ate logo", "valeu",
+    "gracias", "adios", "merci", "au revoir", "danke", "tschuss", "ciao", "arigato", "spasibo",
+    "see you", "see you next time", "see you later", "thanks for listening", "subtitles by", "subtitles",
+    "legendas pela comunidade amara org", "subtitulos por la comunidad de amara org", "you you", "yeah", "oh", "ah",
+    "bye for now", "have a nice day", "i ll see you next time",
 }
+HALLUCINATION_PREFIXES = ("subtitles by", "subtitled by", "captions by", "legendas", "subtitulos", "transcribed by",
+                          "thanks for watching", "thank you for watching", "please subscribe", "amara org")
 
 
 def is_noise(text: str, prev_text: str | None = None) -> bool:
     """True for empty/very short chunks, typical Whisper silence hallucinations, repeated loops and exact repeats."""
-    t = norm(text)
+    t = norm("".join(c for c in unicodedata.normalize("NFKD", text or "") if not unicodedata.combining(c)))
     if len(t) < 3 or len(re.sub(r"[^a-z]", "", t)) < 2:
         return True
-    if t in HALLUCINATIONS:
+    if t in HALLUCINATIONS or t.startswith(HALLUCINATION_PREFIXES):
         return True
     words = t.split()
+    letters = [c for c in text if c.isalpha()]
+    if letters and len(words) < 3 and sum(not c.isascii() for c in letters) / len(letters) > 0.5:
+        return True  # short non-English (non-Latin script) fragment: Whisper hallucinating on silence
     if len(words) >= 4 and len(set(words)) <= max(1, len(words) // 6):  # "the the the the ..." style loops
         return True
     if prev_text and norm(prev_text) == t and len(words) <= 6:
         return True
     return False
+
+
+_SENT = re.compile(r"(?<=[.?!])\s+")
+_ANSWER_START = re.compile(r"^(so\s+|well\s+|yes\s*,?\s*|yeah\s*,?\s*|sure\s*,?\s*)?(i\s|i'm|i've|i'd|i'll|my\s|we\s|we've|in my|at my|currently|"
+                           r"for me|basically|actually|honestly|to be|the way)", re.I)
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split a transcribed chunk into sentences (on . ? !), dropping empties."""
+    return [x.strip() for x in _SENT.split(" ".join((text or "").split())) if x.strip()]
+
+
+def split_by_role(text: str) -> list[str]:
+    """Split a chunk into pieces where the role likely changes: a question sentence followed by answer-like text
+    (or answer-like text followed by a question). Consecutive sentences of the same kind stay together."""
+    sents = split_sentences(text)
+    if len(sents) < 2:
+        return sents
+    def kind(x: str) -> str:
+        return "q" if x.endswith("?") or (is_question(x) and not _ANSWER_START.match(x)) else "a"
+    pieces: list[tuple[str, str]] = []
+    for x in sents:
+        k = kind(x)
+        if pieces and pieces[-1][0] == k:
+            pieces[-1] = (k, pieces[-1][1] + " " + x)
+        else:
+            pieces.append((k, x))
+    return [p[1] for p in pieces]
+
+
+def should_merge(same_stream: bool, gap_sec: float, prev_text: str, max_gap: float) -> bool:
+    """Pause-based turns: merge a chunk into the previous segment only if same stream, continuous (no silent chunk
+    between) and the previous text is not a finished question."""
+    return bool(same_stream and gap_sec <= max_gap and not (prev_text or "").rstrip().endswith("?"))
+
+
+def is_echo(text: str, others: list[tuple[float, str]], at: float, window: float = 8.0, threshold: float = 0.6) -> bool:
+    """Is a mic chunk (time `at`) a leaked copy of call-stream text `others` [(time, text)] within +-window seconds?"""
+    return any(abs(t - at) <= window and similar(text, o, threshold) for t, o in others)
 
 
 def build_turns(segs: list[dict]) -> list[dict]:

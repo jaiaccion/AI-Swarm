@@ -100,31 +100,29 @@ export function ListenButton({ cap, small }: { cap: ReturnType<typeof useLiveCap
 
 export function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof useModelChoice> }) {
   const qc = useQueryClient()
-  const [speaker, setSpeaker] = useState<Speaker>('candidate')
-  const [text, setText] = useState('')
   const [auto, setAuto] = useState(true)
   const cap = useLiveCapture(iv.id, { auto })
   const { wsErr, thinking, elsewhere } = cap
   const chat = useRef<HTMLDivElement>(null)
-  const refresh = () => qc.invalidateQueries({ queryKey: ['interview', iv.id] })
   const segs = iv.segments || []
   const cp = iv.copilot
   const sets = cp?.sets ?? []
   const cur = sets[sets.length - 1]
   const curItems = ((cur?.items ?? []) as LiveItemX[]).filter(x => x.status !== 'stale')
   const level = cp?.level ?? iv.ats?.detected_level
-  const add = useMutation({ mutationFn: () => api.addSegment(iv.id, { speaker, text }), onSuccess: () => { setText(''); refresh() } })
   const suggest = useMutation({ mutationFn: () => api.suggest(iv.id, { provider: choice.provider, model: choice.model }), onSuccess: () => qc.invalidateQueries({ queryKey: ['interview', iv.id] }) })
   const flip = useMutation({
     mutationFn: async (turn: { ids: string[]; speaker: Speaker }) => { for (const id of turn.ids) await api.patchSegment(iv.id, id, { speaker: turn.speaker === 'candidate' ? 'interviewer' : 'candidate' }) },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['interview', iv.id] }),
   })
 
-  // consecutive same-speaker fragments are shown (and flipped) as one turn
-  const turns: { ids: string[]; speaker: Speaker; text: string; time: string }[] = []
+  // same-speaker fragments are shown (and flipped) as one turn only when they are within ~3s of each other
+  const secs = (t: string) => { const [m, x] = (t || '0:0').split(':'); return (+m || 0) * 60 + (+x || 0) }
+  const turns: { ids: string[]; speaker: Speaker; text: string; time: string; last: number }[] = []
   for (const s of segs) {
-    const t = turns[turns.length - 1]
-    if (t && t.speaker === s.speaker) { t.ids.push(s.id); t.text += ' ' + s.text } else turns.push({ ids: [s.id], speaker: s.speaker, text: s.text, time: s.time })
+    const t = turns[turns.length - 1], at = secs(s.time)
+    if (t && t.speaker === s.speaker && at - t.last <= 3) { t.ids.push(s.id); t.text += ' ' + s.text; t.last = at }
+    else turns.push({ ids: [s.id], speaker: s.speaker, text: s.text, time: s.time, last: at })
   }
   useEffect(() => { chat.current?.scrollTo({ top: chat.current.scrollHeight }) }, [segs.length, segs[segs.length - 1]?.text])
 
@@ -138,8 +136,7 @@ export function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof 
         <div className="muted small" style={{ marginTop: 8 }}>One click captures your microphone (interviewer) and the Teams/Zoom/Meet audio (candidate): in the share dialog pick the call tab or the entire screen and tick “Share audio”; the video is discarded. If you cancel or no audio is shared, it listens with the microphone only and the AI labels who is speaking; click a turn to flip it. Use headphones so the candidate's voice does not leak into your mic.</div>
         {cap.notice && <div className="warn-box" style={{ marginTop: 8 }}>{cap.notice}</div>}
         {wsErr && <div className="err" style={{ marginTop: 10 }}>{wsErr}</div>}
-        <div className="row" style={{ margin: '12px 0 4px' }}><h3 style={{ margin: 0 }}>Transcript</h3><span className="spacer" />
-          <select style={{ width: 130 }} value={speaker} onChange={e => setSpeaker(e.target.value as Speaker)}><option value="candidate">Candidate</option><option value="interviewer">Interviewer</option></select></div>
+        <div className="row" style={{ margin: '12px 0 4px' }}><h3 style={{ margin: 0 }}>Transcript</h3></div>
         <div className="chat" ref={chat} style={{ margin: '10px 0', maxHeight: 420, overflowY: 'auto' }}>
           {turns.length === 0 && <Empty>No transcript yet.</Empty>}
           {turns.map((t, k) => (
@@ -150,9 +147,7 @@ export function Live({ iv, choice }: { iv: Interview; choice: ReturnType<typeof 
             </div>
           ))}
         </div>
-        <div className="row"><input style={{ flex: 1 }} placeholder={`Type what the ${speaker} said…`} value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && text.trim() && add.mutate()} />
-          <button className="btn" disabled={!text.trim() || add.isPending} onClick={() => add.mutate()}>Add</button></div>
-        <ErrorBox error={add.error || flip.error} />
+        <ErrorBox error={flip.error} />
       </div>
       <div className="card">
         <div className="row"><h3 style={{ margin: 0 }}>Suggested follow-ups</h3>{level && <span className="badge pending">level: {level}</span>}<span className="spacer" />
