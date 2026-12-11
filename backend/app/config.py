@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     anthropic_model: str = "claude-sonnet-5-5"
     openai_model: str = "gpt-5"
+    # Azure OpenAI: when the endpoint is set, OPENAI_API_KEY is the Azure key and OPENAI_MODEL the deployment name
+    azure_openai_endpoint: str = ""
+    azure_openai_api_version: str = "2025-04-01-preview"
+    azure_openai_embedding_deployment: str = ""
+    azure_openai_embedding_api_version: str = "2023-05-15"
     anthropic_daily_token_budget: int = 1000000
     openai_daily_token_budget: int = 1000000
     admin_username: str = "admin"

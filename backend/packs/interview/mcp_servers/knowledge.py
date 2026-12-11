@@ -32,9 +32,24 @@ def _applies(path: Path, role: str) -> bool:
     return any(tag in role.lower() for tag in path.stem.split("__")[0].lower().split("-"))
 
 
+def _azure_embed(texts):
+    import httpx
+    url = (f"{settings.azure_openai_endpoint.strip().rstrip('/')}/openai/deployments/"
+           f"{settings.azure_openai_embedding_deployment}/embeddings?api-version={settings.azure_openai_embedding_api_version}")
+    out = []
+    for i in range(0, len(texts), 64):
+        r = httpx.post(url, headers={"api-key": settings.openai_api_key}, json={"input": texts[i:i + 64]}, timeout=60)
+        r.raise_for_status()
+        out += [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
+    return out
+
+
 def _embed(texts):
     global _model
     import numpy as np
+    if settings.azure_openai_endpoint.strip() and settings.azure_openai_embedding_deployment.strip():
+        v = np.array(_azure_embed(texts))
+        return v / np.linalg.norm(v, axis=1, keepdims=True)
     from fastembed import TextEmbedding
     if _model is None:
         _model = TextEmbedding("BAAI/bge-small-en-v1.5")
@@ -67,7 +82,7 @@ def _score(chunks: list[str], query: str):
                 _cache.clear()
             _cache[key] = _embed(chunks)
         return list(_cache[key] @ _embed([query])[0]), settings.rag_min_score
-    except ImportError:
+    except Exception:  # noqa: BLE001 - no embedder or Azure unreachable: keyword overlap
         q = _terms(query)
         return [len(q & _terms(c)) / (len(q) or 1) for c in chunks], 0.15
 

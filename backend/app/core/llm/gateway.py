@@ -170,7 +170,12 @@ async def _openai(model, system, user, json_mode, temperature, max_tokens):
         body["max_tokens"], body["temperature"] = max_tokens, temperature
     if json_mode:
         body["response_format"] = {"type": "json_object"}
-    d = await _post(OPENAI_URL, headers={"Authorization": f"Bearer {settings.openai_api_key}"}, json=body)
+    if settings.azure_openai_endpoint.strip():
+        base = settings.azure_openai_endpoint.strip().rstrip("/")
+        url = f"{base}/openai/deployments/{model}/chat/completions?api-version={settings.azure_openai_api_version}"
+        d = await _post(url, headers={"api-key": settings.openai_api_key}, json=body)
+    else:
+        d = await _post(OPENAI_URL, headers={"Authorization": f"Bearer {settings.openai_api_key}"}, json=body)
     u = d.get("usage", {})
     return d["choices"][0]["message"].get("content") or "", u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
 
@@ -235,7 +240,7 @@ async def chat(provider: str, model: str | None, system: str, user: str, *, json
 MODEL_OPTIONS = [
     {"id": "groq", "label": "Groq", "provider": "groq"},
     {"id": "claude", "label": "Claude", "provider": "anthropic"},
-    {"id": "codex", "label": "Codex (OpenAI)", "provider": "openai"},
+    {"id": "codex", "label": "GPT (OpenAI)", "provider": "openai"},
     {"id": "gemini", "label": "Gemini", "provider": "gemini"},
     {"id": "qwen", "label": "Qwen (local)", "provider": "ollama", "model": "qwen2.5"},
     {"id": "llama3.2", "label": "Llama 3.2 (local)", "provider": "ollama", "model": "llama3.2"},
