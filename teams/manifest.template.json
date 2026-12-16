@@ -9,28 +9,46 @@
     "privacyUrl": "https://{{PUBLIC_HOST}}/privacy",
     "termsOfUseUrl": "https://{{PUBLIC_HOST}}/terms"
   },
-  "icons": { "color": "color.png", "outline": "outline.png" },
-  "name": { "short": "AI Copilot", "full": "AI Interview Copilot" },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "name": {
+    "short": "AI Copilot",
+    "full": "AI Interview Copilot"
+  },
   "description": {
     "short": "Live AI interview copilot for Teams meetings.",
-    "full": "Joins a Teams meeting as a recording bot, transcribes the interview and shows live suggested questions and notes to the interviewer in the meeting side panel."
+    "full": "AI Copilot lives in your Teams left bar (full app) and can be added to any meeting as a side panel. Start listening opens a small browser window that records your microphone (interviewer) and the call audio (candidate); live transcript and suggested questions appear in the meeting panel."
   },
   "accentColor": "#1F6FEB",
+  "staticTabs": [
+    {
+      "entityId": "copilot-home",
+      "name": "AI Copilot",
+      "contentUrl": "https://{{PUBLIC_HOST}}/",
+      "websiteUrl": "https://{{PUBLIC_HOST}}/",
+      "scopes": [
+        "personal"
+      ]
+    }
+  ],
   "configurableTabs": [
     {
       "configurationUrl": "https://{{PUBLIC_HOST}}/teams/config",
       "canUpdateConfiguration": true,
-      "scopes": ["groupChat", "team"],
-      "context": ["meetingSidePanel", "meetingChatTab", "meetingDetailsTab"]
+      "scopes": [
+        "groupChat",
+        "team"
+      ],
+      "context": [
+        "meetingSidePanel",
+        "meetingChatTab",
+        "meetingDetailsTab"
+      ]
     }
   ],
-  "bots": [
-    {
-      "botId": "{{BOT_APP_ID}}",
-      "scopes": ["groupChat", "team"],
-      "supportsCalling": true,
-      "supportsVideo": false
-    }
-  ],
-  "validDomains": ["{{PUBLIC_HOST}}"]
+  "validDomains": [
+    "{{PUBLIC_HOST}}"
+  ]
 }

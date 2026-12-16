@@ -1,7 +1,5 @@
 # Swarm Platform
 
-[![CI](https://github.com/jaiaccion/AI-Swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/jaiaccion/AI-Swarm/actions/workflows/ci.yml)
-
 **A platform where a team of AI agents works together to automate a business process — with a human approving anything important.**
 
 The first business use case is the **Interview Evaluator**: it screens a candidate against a job description, helps the

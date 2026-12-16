@@ -16,6 +16,7 @@ import { useParams } from 'react-router-dom'
 import TeamsConfig from './pages/TeamsConfig'
 import TeamsPanel from './pages/TeamsPanel'
 import CopilotCompact from './pages/CopilotCompact'
+import CapturePage from './pages/CapturePage'
 
 function Guard({ children }: { children: JSX.Element }) {
   return getToken() ? children : <Navigate to="/login" replace />
@@ -29,6 +30,7 @@ export default function App() {
     <Routes>
       <Route path="/teams/config" element={<TeamsConfig />} />
       <Route path="/teams/panel" element={<TeamsPanel />} />
+      <Route path="/capture/:id" element={<CapturePage />} />
       <Route path="/login" element={<Login />} />
       <Route path="interviews/:id/copilot" element={<Guard><CompactRoute /></Guard>} />
       <Route element={<Guard><Layout /></Guard>}>

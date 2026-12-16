@@ -36,3 +36,9 @@ export const setMeetingIid = (m: string | null, iid: string | null) => {
   if (iid) mem[key(m)] = iid; else delete mem[key(m)]
   try { iid ? localStorage.setItem(key(m), iid) : localStorage.removeItem(key(m)) } catch { /* ignore */ }
 }
+
+/** Open a URL in the system browser (Teams desktop) or a new window (web/mock). */
+export async function openExternal(url: string) {
+  if (!isMock()) { try { await initTeams(); await app.openLink(url); return } catch { /* fall back */ } }
+  window.open(url, '_blank', 'noopener,width=420,height=640')
+}

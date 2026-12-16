@@ -28,7 +28,7 @@ async function req<R = any>(method: string, path: string, body?: any, form = fal
   }
   if (res.status === 401 && !path.startsWith('/auth/login') && !/\/(versions|usage)$/.test(path)) {
     setToken(null)
-    if (!location.pathname.startsWith('/login') && !location.pathname.startsWith('/teams/')) location.href = '/login'
+    if (!location.pathname.startsWith('/login') && !location.pathname.startsWith('/teams/') && !location.pathname.startsWith('/capture/')) location.href = '/login'
   }
   if (!res.ok) {
     let msg = res.statusText

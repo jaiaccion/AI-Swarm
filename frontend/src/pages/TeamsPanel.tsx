@@ -1,13 +1,12 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, getToken, setToken } from '../api/client'
-import type { TeamsStatus } from '../api/client'
 import { ErrorBox } from '../components/ui'
 import CopilotCompact from './CopilotCompact'
-import { getJoinUrl, getMeetingIid, getTeamsContext, setMeetingIid } from '../lib/teams'
+import { getMeetingIid, getTeamsContext, openExternal, setMeetingIid } from '../lib/teams'
 import type { TeamsCtx } from '../lib/teams'
 
-function LoginForm({ onDone }: { onDone: () => void }) {
+export function LoginForm({ onDone }: { onDone: () => void }) {
   const [u, setU] = useState(''); const [p, setP] = useState('')
   const [err, setErr] = useState<unknown>(); const [busy, setBusy] = useState(false)
   const submit = async (e: FormEvent) => {
@@ -34,71 +33,34 @@ function quickForm() {
   return f
 }
 
+/** Plan A1: no bot. Opening the panel quick-starts a session for this meeting. "Start listening" opens /capture/<iid>
+ *  in the system browser (Teams blocks system-audio capture in tabs); this panel only observes and shows live output. */
 function Session({ ctx }: { ctx: TeamsCtx }) {
   const qc = useQueryClient()
   const [iid, setIid] = useState<string | null>(() => getMeetingIid(ctx.meetingId))
-  const [joinUrl, setJoinUrl] = useState('')
-  const [active, setActive] = useState(false)
-  const [status, setStatus] = useState<TeamsStatus | null>(null)
   const [err, setErr] = useState<unknown>()
-  const ivs = useQuery({ queryKey: ['interviews'], queryFn: api.interviews })
   const pick = (v: string | null) => { setIid(v); setMeetingIid(ctx.meetingId, v) }
   const quick = useMutation({ mutationFn: () => api.intake(quickForm()), onSuccess: i => { qc.invalidateQueries({ queryKey: ['interviews'] }); pick(i.id) }, onError: setErr })
-  useEffect(() => { getJoinUrl().then(u => u && setJoinUrl(u)) }, [])
+  const asked = useRef(false)
+  useEffect(() => { if (!iid && !asked.current) { asked.current = true; quick.mutate() } }, [iid]) // eslint-disable-line
 
-  // poll status while active; also pick up an already running call after reload
-  useEffect(() => {
-    if (!iid) return
-    let stop = false
-    const tick = async () => {
-      try {
-        const s = await api.teamsStatus(iid)
-        if (stop) return
-        setStatus(s); setActive(s.state === 'establishing' || s.state === 'established')
-      } catch { /* not joined / not configured */ }
-    }
-    tick()
-    const t = setInterval(tick, 3000)
-    return () => { stop = true; clearInterval(t) }
-  }, [iid])
-
-  const start = useMutation({
-    mutationFn: () => api.teamsJoin(iid!, { join_url: joinUrl.trim(), interviewer_aad_id: ctx.userAadId }),
-    onSuccess: () => { setErr(undefined); setActive(true); setStatus({ state: 'establishing' }) }, onError: setErr,
-  })
-  const stop = useMutation({ mutationFn: () => api.teamsLeave(iid!), onSuccess: () => { setActive(false); setStatus(null) }, onError: setErr })
-
-  if (!iid) {
-    const list = ivs.data ?? []
-    return (
-      <div className="cc-wrap">
-        <b>Link this meeting to a session</b>
-        <button className="btn lime" disabled={quick.isPending} onClick={() => quick.mutate()}>{quick.isPending ? 'Starting…' : 'Quick session'}</button>
-        <label className="f small muted">or an existing interview</label>
-        <select value="" onChange={e => e.target.value && pick(e.target.value)}>
-          <option value="">Select…</option>
-          {list.map(i => <option key={i.id} value={i.id}>{i.candidate?.name ?? i.id.slice(0, 8)}{i.job?.title ? ` - ${i.job.title}` : ''}</option>)}
-        </select>
-        <ErrorBox error={err} />
-      </div>
-    )
-  }
-  const est = status?.state === 'established'
-  const badge = !active ? null : !est ? 'Waiting for bot…' : status?.recording ? 'Recording' : 'Joined, not recording yet'
+  if (!iid) return (
+    <div className="cc-wrap">
+      <span className="muted small">{quick.isPending ? 'Starting session…' : 'No session'}</span>
+      {quick.isError && <button className="btn small primary" onClick={() => quick.mutate()}>Retry</button>}
+      <ErrorBox error={err} />
+    </div>
+  )
+  const captureUrl = `${window.location.origin}/capture/${iid}`
   return (
     <div>
       <div className="cc-wrap" style={{ paddingBottom: 0 }}>
         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          {!active
-            ? <button className="btn small primary" disabled={start.isPending || !joinUrl.trim()} onClick={() => start.mutate()}>{start.isPending ? 'Starting…' : 'Start AI Copilot'}</button>
-            : <button className="btn small" disabled={stop.isPending} onClick={() => stop.mutate()}>Stop</button>}
-          {badge && <span className={`small ${status?.recording ? '' : 'muted'}`}>{badge}</span>}
+          <button className="btn small primary" onClick={() => openExternal(captureUrl)}>Start listening ↗</button>
           <span className="spacer" />
-          <button className="btn small" onClick={() => pick(null)} title="Link a different interview">Change</button>
+          <button className="btn small" disabled={quick.isPending} onClick={() => { asked.current = true; quick.mutate() }} title="Start a fresh session for this meeting">New session</button>
         </div>
-        {!active && !joinUrl && <input placeholder="Paste the meeting link" value={joinUrl} onChange={e => setJoinUrl(e.target.value)} />}
-        {!active && <div className="small muted" style={{ marginTop: 6 }}>No Teams bot set up? <a href={`${window.location.origin}/interviews/${iid}?tab=live`} target="_blank" rel="noreferrer">Open capture in your browser ↗</a>, click <b>Start listening</b> and share the Teams tab/screen with audio. Transcript and suggestions appear here.</div>}
-        {status?.error && <div className="err small">{status.error}</div>}
+        <div className="small muted" style={{ marginTop: 6 }}>Opens a browser window: share the Teams window/screen with <b>Share system audio</b> ticked. Minimise it; answers appear here.</div>
         <ErrorBox error={err} />
       </div>
       <CopilotCompact id={iid} mode="bot" />

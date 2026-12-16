@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build teams/dist/app.zip (Teams app package).
 
-Usage: python teams/package.py [--app-id GUID] [--bot-app-id GUID] [--public-host HOST]
-Falls back to env TEAMS_APP_ID, TEAMS_BOT_APP_ID, PUBLIC_HOST.
+Usage: python teams/package.py --app-id GUID --public-host HOST [--bot-app-id GUID]
+Falls back to env TEAMS_APP_ID, PUBLIC_HOST, TEAMS_BOT_APP_ID.
+Default (plan A1): personal tab + meeting side panel, no bot. --bot-app-id adds the calling bot (needs Azure Bot + VM).
 Icons are generated with the stdlib if color.png/outline.png are missing.
 """
 import argparse, json, os, re, struct, sys, zipfile, zlib
@@ -44,25 +45,22 @@ def main():
     ap.add_argument("--app-id", default=os.getenv("TEAMS_APP_ID"))
     ap.add_argument("--bot-app-id", default=os.getenv("TEAMS_BOT_APP_ID"))
     ap.add_argument("--public-host", default=os.getenv("PUBLIC_HOST"))
-    ap.add_argument("--panel-only", action="store_true", help="side panel only, no bot (no Entra/admin consent needed)")
     a = ap.parse_args()
-    if a.panel_only:
-        a.bot_app_id = a.bot_app_id or "00000000-0000-0000-0000-000000000000"
-    missing = [n for n, v in (("TEAMS_APP_ID", a.app_id), ("TEAMS_BOT_APP_ID", a.bot_app_id), ("PUBLIC_HOST", a.public_host)) if not v]
+    missing = [n for n, v in (("TEAMS_APP_ID", a.app_id), ("PUBLIC_HOST", a.public_host)) if not v]
     if missing:
         sys.exit("Missing: " + ", ".join(missing))
     for n, v in (("app id", a.app_id), ("bot app id", a.bot_app_id)):
-        if not GUID.match(v):
+        if v and not GUID.match(v):
             sys.exit(f"{n} must be a GUID")
     host = re.sub(r"^https?://", "", a.public_host).rstrip("/")
     text = (HERE / "manifest.template.json").read_text(encoding="utf-8")
-    text = text.replace("{{APP_ID}}", a.app_id).replace("{{BOT_APP_ID}}", a.bot_app_id).replace("{{PUBLIC_HOST}}", host)
+    text = text.replace("{{APP_ID}}", a.app_id).replace("{{PUBLIC_HOST}}", host)
     if "{{" in text:
         sys.exit("Unfilled placeholder in manifest")
     manifest = json.loads(text)
-    if a.panel_only:
-        manifest.pop("bots", None)
-        text = json.dumps(manifest, indent=2)
+    if a.bot_app_id:
+        manifest["bots"] = [{"botId": a.bot_app_id, "scopes": ["groupChat", "team"], "supportsCalling": True, "supportsVideo": False}]
+    text = json.dumps(manifest, indent=2)
     for name, fn in (("color.png", color_icon), ("outline.png", outline_icon)):
         if not (HERE / name).exists():
             (HERE / name).write_bytes(fn())
